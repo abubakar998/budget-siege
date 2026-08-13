@@ -1,22 +1,37 @@
 /**
- * Match state machine:
- *   allocating → [waiting] → revealing → resolved → (next round | matchOver)
+ * Match state machine.
  *
- * The other side's allocation comes from an opponent *source*. A solo source
- * chooses it at the start of the round, before the player has entered anything,
- * and the match holds it until reveal — that ordering is the fairness
- * constraint made structural rather than promised. A network source returns
- * nothing at round start: the allocation arrives over the wire, and only after
- * both sides have committed (see server/rooms.mjs, which holds both until they
- * are in). Either way `lockIn` never asks anyone for an allocation.
+ * A round is five lanes contested one at a time:
+ *
+ *   committing → [waitingStep] → revealingStep → (next lane | roundResolved)
+ *   roundResolved → (next round | matchOver)
+ *
+ * The other side's commitment for a lane comes from an opponent *source*. A
+ * solo source produces it when the lane opens, before the player has entered
+ * anything, and the match holds it until the player commits — that ordering is
+ * the fairness constraint made structural rather than promised. A network
+ * source produces nothing there: the commitment arrives over the wire, and only
+ * after both sides have committed (see server/rooms.mjs, which holds each
+ * step's first commitment until the second arrives). Either way `commitLane`
+ * never asks anyone for a commitment.
+ *
+ * Only *resolved* lanes are readable. While a lane is open the match may be
+ * holding the opponent's commitment to it, so the opponent's remaining budget
+ * is reported from resolved lanes alone — otherwise the number the player is
+ * not allowed to see could be subtracted out of the one they are.
  */
 import {
   BUDGET,
+  LANE_COUNT,
   LANES_TO_WIN,
   WINS_FOR_MATCH,
-  isValidAllocation,
+  committed,
+  emptyCommitments,
+  isValidCommitment,
   laneMeans,
-  resolveRound,
+  remainingBudget,
+  resolveLane,
+  tallyRound,
 } from './rules.js';
 import { Opponent, TIERS } from './ai.js';
 import { createRng } from './rng.js';
@@ -25,11 +40,10 @@ import { createRng } from './rng.js';
  * @typedef {object} OpponentSource
  * @property {"solo"|"online"} kind
  * @property {string} label                 shown in the match summary
- * @property {(playerHistory: number[][]) => ({allocation: number[], shapeName: string} | null)} beginRound
- * @property {(shapeName: string, outcome: string) => void} recordResult
+ * @property {(view: object) => (number | null)} beginLane
  */
 
-/** The computer opponent. Chooses at round start from completed rounds only. */
+/** The computer opponent. Decides a lane when that lane opens, and no sooner. */
 export function aiSource({ difficulty = 'standard', rng = createRng(), budget = BUDGET } = {}) {
   const opponent = new Opponent({ difficulty, rng, budget });
   return {
@@ -37,9 +51,7 @@ export function aiSource({ difficulty = 'standard', rng = createRng(), budget = 
     difficulty,
     label: TIERS[difficulty].label,
     opponentName: 'Opponent',
-    beginRound: (playerHistory) => opponent.chooseAllocation(playerHistory),
-    recordResult: (shapeName, outcome) => opponent.recordResult(shapeName, outcome),
-    shapeWeights: () => opponent.shapeWeights(),
+    beginLane: (view) => opponent.chooseLane(view),
   };
 }
 
@@ -50,10 +62,9 @@ export function networkSource({ code = '', opponentName = 'Opponent' } = {}) {
     difficulty: null,
     label: code ? `Online · room ${code}` : 'Online',
     opponentName,
-    // Nothing to choose. The allocation is delivered to
-    // receiveOpponentAllocation once both sides have committed.
-    beginRound: () => null,
-    recordResult: () => {},
+    // Nothing to choose. The commitment is delivered to
+    // receiveOpponentCommitment once both sides have committed to this lane.
+    beginLane: () => null,
   };
 }
 
@@ -63,13 +74,18 @@ export class Match {
   playerWins = 0;
   aiWins = 0;
   draws = 0;
-  /** @type {"allocating"|"waiting"|"revealing"|"resolved"|"matchOver"} */
-  phase = 'allocating';
+  /** @type {"committing"|"waitingStep"|"revealingStep"|"roundResolved"|"matchOver"} */
+  phase = 'committing';
+  /** Index of the lane being contested, 0..LANE_COUNT-1. */
+  step = 0;
 
   #source;
-  #opponentAllocation = null;
-  #playerAllocation = null;
-  #shapeName = null;
+  #playerCommitments = emptyCommitments();
+  #opponentCommitments = emptyCommitments();
+  /** @type {("player"|"ai"|"tie"|null)[]} */
+  #laneWinners = new Array(LANE_COUNT).fill(null);
+  /** Held from lane open until the player commits. Not readable from outside. */
+  #heldOpponentCommitment = null;
 
   constructor({ difficulty = 'standard', rng = createRng(), budget = BUDGET, source } = {}) {
     this.budget = budget;
@@ -103,64 +119,105 @@ export class Match {
     return this.playerWins >= WINS_FOR_MATCH || this.aiWins >= WINS_FOR_MATCH;
   }
 
-  /** The player's own committed allocation for the round in progress. */
-  get pendingAllocation() {
-    return this.#playerAllocation?.slice() ?? null;
-  }
-
-  /** Selection weights, for debugging. Never rendered. */
-  get shapeWeights() {
-    return this.#source.shapeWeights?.() ?? null;
+  /** What the player has left for this lane and the ones after it. */
+  get remaining() {
+    return remainingBudget(this.#playerCommitments, this.budget);
   }
 
   /**
-   * Commit the player's allocation.
-   *
-   * @returns the completed round record, or null when the opponent has not
-   *   committed yet — online, that leaves the match in "waiting".
+   * What the opponent has left, counting resolved lanes only. A commitment to
+   * the open lane may already be held, and it is not the player's to subtract.
    */
-  lockIn(playerAllocation) {
-    if (this.phase !== 'allocating') {
-      throw new Error(`Cannot lock in during phase "${this.phase}"`);
+  get opponentRemaining() {
+    return this.budget - committed(this.#resolvedOpponentCommitments());
+  }
+
+  /** The player's own commitment to the lane in play, if they have made one. */
+  get pendingCommitment() {
+    return this.#playerCommitments[this.step] ?? null;
+  }
+
+  /** Lanes decided so far this round. Unresolved lanes read as null. */
+  get laneResults() {
+    return this.#laneWinners.map((winner, lane) =>
+      winner === null
+        ? null
+        : {
+            lane,
+            winner,
+            player: this.#playerCommitments[lane],
+            ai: this.#opponentCommitments[lane],
+          },
+    );
+  }
+
+  /** Lanes each side has taken in this round so far. */
+  get laneScore() {
+    const resolved = this.#laneWinners.filter((winner) => winner !== null);
+    const { playerLanes, aiLanes } = tallyRound(resolved);
+    return { player: playerLanes, ai: aiLanes };
+  }
+
+  /**
+   * Commit the player's points to the lane in play.
+   *
+   * Records and compares. It never asks the opponent for anything: by the time
+   * this runs, a solo opponent's commitment was fixed when the lane opened.
+   *
+   * @returns the resolved lane, or null when the other side has not committed
+   *   yet — online, that leaves the match in "waitingStep".
+   */
+  commitLane(amount) {
+    if (this.phase !== 'committing') {
+      throw new Error(`Cannot commit during phase "${this.phase}"`);
     }
-    if (!isValidAllocation(playerAllocation, this.budget)) {
-      throw new Error(`Invalid allocation: ${JSON.stringify(playerAllocation)}`);
+    if (!isValidCommitment(amount, this.remaining)) {
+      throw new Error(`Invalid commitment: ${JSON.stringify(amount)} of ${this.remaining}`);
     }
 
-    this.#playerAllocation = playerAllocation.slice();
-    if (this.#opponentAllocation) return this.#resolve();
+    this.#playerCommitments[this.step] = amount;
+    if (this.#heldOpponentCommitment !== null) return this.#resolveStep();
 
-    this.phase = 'waiting';
+    this.phase = 'waitingStep';
     return null;
   }
 
   /**
-   * Deliver the other side's allocation. Only legal once this side has already
-   * committed: nothing may hand us the opponent's numbers while we can still
-   * change our own.
+   * Deliver the other side's commitment to the lane in play. Only legal once
+   * this side has already committed: nothing may hand us their number while we
+   * can still change our own.
    *
-   * @returns the completed round record.
+   * @returns the resolved lane.
    */
-  receiveOpponentAllocation(allocation) {
-    if (this.phase !== 'waiting') {
-      throw new Error(`Cannot accept an opponent allocation during phase "${this.phase}"`);
+  receiveOpponentCommitment(step, amount) {
+    if (this.phase !== 'waitingStep') {
+      throw new Error(`Cannot accept an opponent commitment during phase "${this.phase}"`);
     }
-    if (!isValidAllocation(allocation, this.budget)) {
-      throw new Error(`Invalid opponent allocation: ${JSON.stringify(allocation)}`);
+    if (step !== this.step) {
+      throw new Error(`Commitment for lane ${step} arrived while lane ${this.step} is in play`);
+    }
+    if (!isValidCommitment(amount, this.budget - committed(this.#opponentCommitments))) {
+      throw new Error(`Invalid opponent commitment: ${JSON.stringify(amount)}`);
     }
 
-    this.#opponentAllocation = allocation.slice();
-    return this.#resolve();
+    this.#heldOpponentCommitment = amount;
+    return this.#resolveStep();
   }
 
-  /** Called when the reveal animation finishes (or is skipped). */
+  /** Called when a lane's reveal finishes (or is skipped). */
   completeReveal() {
-    if (this.phase !== 'revealing') return;
-    this.phase = this.isOver ? 'matchOver' : 'resolved';
+    if (this.phase !== 'revealingStep') return null;
+
+    if (this.step < LANE_COUNT - 1) {
+      this.step += 1;
+      this.#openLane();
+      return null;
+    }
+    return this.#finishRound();
   }
 
   nextRound() {
-    if (this.phase !== 'resolved') {
+    if (this.phase !== 'roundResolved') {
       throw new Error(`Cannot start a round during phase "${this.phase}"`);
     }
     this.#beginRound();
@@ -171,21 +228,46 @@ export class Match {
     return laneMeans(this.rounds.map((round) => round.playerAlloc));
   }
 
-  #resolve() {
-    const { laneWinners, playerLanes, aiLanes, outcome } = resolveRound(
-      this.#playerAllocation,
-      this.#opponentAllocation,
+  /* ------------------------------------------------------------- internals */
+
+  #resolvedOpponentCommitments() {
+    return this.#opponentCommitments.map((amount, lane) =>
+      this.#laneWinners[lane] === null ? null : amount,
     );
+  }
+
+  #resolveStep() {
+    const lane = this.step;
+    const player = this.#playerCommitments[lane];
+    const ai = this.#heldOpponentCommitment;
+
+    this.#opponentCommitments[lane] = ai;
+    this.#laneWinners[lane] = resolveLane(player, ai);
+    this.#heldOpponentCommitment = null;
+    this.phase = 'revealingStep';
+
+    return {
+      lane,
+      player,
+      ai,
+      winner: this.#laneWinners[lane],
+      playerRemaining: this.remaining,
+      aiRemaining: this.opponentRemaining,
+    };
+  }
+
+  #finishRound() {
+    const laneWinners = this.#laneWinners.slice();
+    const { playerLanes, aiLanes, outcome } = tallyRound(laneWinners);
 
     const record = {
       roundNumber: this.roundNumber,
-      playerAlloc: this.#playerAllocation.slice(),
-      aiAlloc: this.#opponentAllocation.slice(),
+      playerAlloc: this.#playerCommitments.map((amount) => amount ?? 0),
+      aiAlloc: this.#opponentCommitments.map((amount) => amount ?? 0),
       laneWinners,
       playerLanes,
       aiLanes,
       outcome,
-      aiShapeName: this.#shapeName, // debug only — never shown to the player
     };
 
     this.rounds.push(record);
@@ -193,27 +275,39 @@ export class Match {
     else if (outcome === 'ai') this.aiWins++;
     else this.draws++;
 
-    this.#source.recordResult(record.aiShapeName, outcome);
-    this.phase = 'revealing';
+    this.phase = this.isOver ? 'matchOver' : 'roundResolved';
     return record;
   }
 
   #beginRound() {
-    this.#playerAllocation = null;
-    this.#opponentAllocation = null;
-    this.#shapeName = null;
+    this.#playerCommitments = emptyCommitments();
+    this.#opponentCommitments = emptyCommitments();
+    this.#laneWinners = new Array(LANE_COUNT).fill(null);
+    this.step = 0;
+    this.#openLane();
+  }
 
-    // Computed from completed rounds only. The current round's player
-    // allocation does not exist yet, which is the point.
-    const playerHistory = this.rounds.map((round) => round.playerAlloc);
-    const chosen = this.#source.beginRound(playerHistory);
-    if (chosen) {
-      this.#opponentAllocation = chosen.allocation;
-      this.#shapeName = chosen.shapeName;
-    }
+  /**
+   * Open a lane and, for a solo match, settle the opponent's commitment to it
+   * now — before the player can touch a control. What the source is given
+   * contains the player's *resolved* lanes only; the lane being opened is
+   * `null` in it, because the player has not committed to it yet and by the
+   * time they do, this has already returned.
+   */
+  #openLane() {
+    this.#heldOpponentCommitment = null;
 
-    this.phase = 'allocating';
+    const chosen = this.#source.beginLane({
+      lane: this.step,
+      remaining: this.budget - committed(this.#opponentCommitments),
+      playerRevealed: this.#playerCommitments.slice(),
+      opponentRevealed: this.#opponentCommitments.slice(),
+      rounds: this.rounds,
+    });
+
+    if (chosen !== null && chosen !== undefined) this.#heldOpponentCommitment = chosen;
+    this.phase = 'committing';
   }
 }
 
-export { BUDGET, LANES_TO_WIN, WINS_FOR_MATCH };
+export { BUDGET, LANE_COUNT, LANES_TO_WIN, WINS_FOR_MATCH };

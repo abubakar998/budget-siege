@@ -1,6 +1,6 @@
 # Budget Siege — the game
 
-Five lanes. One hundred points. Both sides commit blind, then reveal together.
+Five lanes, contested one at a time. One hundred points to last all five.
 
 This document is about *playing* — the rules, how the computer opponent thinks,
 and how to read it. For running the project and how the code is arranged, see
@@ -10,77 +10,95 @@ the [README](../README.md).
 
 ## 1. The idea
 
-Budget Siege is a dressed-up **Colonel Blotto** game. Each round you divide a
-fixed budget across five lanes without seeing what the other side is doing. The
-allocations are revealed at the same time, each lane goes to whoever committed
-more, and a majority of lanes wins the round.
+Budget Siege is a **Colonel Blotto** game taken apart into five separate
+showdowns. A round is not one decision, it is five, and they are not independent:
+every point you spend winning lane 1 is a point you no longer have for lanes 2
+through 5.
 
-The interesting part is that **there is no optimal allocation.** Every fixed way
-of splitting 100 points loses badly to some counter-split. Spread evenly and you
-lose to someone spreading slightly less evenly across four lanes. Concentrate and
-you lose to someone who concedes your fortress and takes the other three cheaply.
+Between the lanes you are told everything. When a lane resolves you see exactly
+what the opponent committed to it, and exactly how much each side has left. So
+unlike a blind Blotto round, the information problem shrinks as the round runs —
+and so does the room to manoeuvre.
 
-So the game is not solvable arithmetic. It is reading tendencies — which is why
-the match history sits beside the board and never goes away.
+That produces the shape of the game:
+
+- **Lanes 1–2 are the real decisions.** Budgets are large, the read is cheap, and
+  what you learn is worth more than what it costs.
+- **Lane 3 is usually where the round is won**, because it is the last lane where
+  both sides still have choices.
+- **Lanes 4–5 are mostly arithmetic.** By then both remaining budgets are public
+  and neither side gains from holding anything back, so the larger pile takes the
+  lane.
+
+This is deliberate, and it is discussed honestly in §9. The game is front-loaded
+on purpose.
 
 ---
 
 ## 2. Rules
 
-- Both sides get **100 points** each round.
-- There are **5 lanes**, numbered 1–5, left to right.
-- Each side allocates points across the lanes in secret. Allocations are
-  non-negative whole numbers.
-- You may leave points unspent. That is legal and sometimes correct.
-- On reveal, each lane is compared on its own. **The higher commitment takes the
-  lane.**
+- Both sides get **100 points** at the start of each round.
+- There are **5 lanes**, numbered 1–5, contested in that order.
+- Lane N does not open until lane N−1 has resolved.
+- Each side commits to the open lane in secret. Commitments are non-negative
+  whole numbers, and **at most what that side has left**.
+- On resolution, **the higher commitment takes the lane.**
 - **Equal commitments take the lane for nobody** — including 0 against 0.
+- Both commitments and both remaining budgets are then shown, and stay shown.
 - Take **3 or more lanes** and you win the round.
 - If ties leave both sides short of 3, the round is a **draw** and counts toward
   neither score.
+- Points still unspent when the round ends are **lost**. Nothing carries over.
 - A match is **first to 5 round wins**. Draws extend it.
 
 ### Terms
 
 | Term | Meaning |
 |---|---|
-| Lane | One of the 5 contested positions |
-| Allocation | The five numbers you commit, one per lane |
-| Budget | The 100 points available each round |
-| Committed | Points you have placed into lanes |
-| Reserve | Budget minus committed — points held back |
-| Round | One allocate-and-reveal cycle |
+| Lane | One of the 5 contested positions, played in order |
+| Commitment | The points you place on the lane currently open |
+| Budget | The 100 points available at the start of each round |
+| Remaining | Budget minus everything you have committed this round |
+| Step | One lane opening, being committed to, and resolving |
+| Round | Five steps, decided by lane count |
 | Match | A sequence of rounds, first to 5 wins |
 
 ### A worked round
 
-| | L1 | L2 | L3 | L4 | L5 | |
-|---|---|---|---|---|---|---|
-| **You** | 26 | 26 | 26 | 22 | 0 | 100 committed |
-| **Opponent** | 25 | 25 | 25 | 25 | 0 | 100 committed |
-| | **you** | **you** | **you** | opponent | tie | **You take the round, 3–1** |
+Both sides start on 100. Remaining budgets are after the lane resolves.
 
-Three lanes won by a single point each. The fourth is conceded by 3, and the
-fifth is a 0–0 tie that neither side takes. Winning by one point costs exactly as
-much as winning by fifty, which is the whole game in one line.
+| Lane | You | Opponent | Takes it | You have | They have |
+|---|---|---|---|---|---|
+| 1 | 30 | 25 | **you** | 70 | 75 |
+| 2 | 5 | 30 | opponent | 65 | 45 |
+| 3 | 25 | 20 | **you** | 40 | 25 |
+| 4 | 26 | 25 | **you** | 14 | 0 |
+| 5 | 14 | 0 | **you** | 0 | 0 |
+
+**You take the round 4–1.**
+
+Lane 2 is the move worth studying. Conceding it for 5 points looked like a loss
+and was the reason the round was won: it left you 20 points richer than the
+opponent going into lane 3, and they never recovered. By lane 4 they had 25 left
+and could not commit more than that, so 26 took the lane with nothing wasted —
+and lane 5 was already over before it opened.
 
 ---
 
-## 3. A round, step by step
+## 3. A step, step by step
 
-1. **Allocate.** Distribute up to 100 points. Reserve is always on screen.
-2. **Lock in.** A deliberate action — nothing commits by accident.
-3. **Reveal.** Lanes resolve one at a time, left to right, about half a second
-   apart, with the running lane count updating as they go. Press any key or click
-   the board to skip. If your system asks for reduced motion, all five resolve at
-   once.
-4. **Resolve.** The round winner is declared, the score updates, the round is
-   appended to the history.
-5. **Continue.** Next round, or the match summary at 5 wins.
+1. **The lane opens.** Only that lane accepts input. Your remaining budget is on
+   screen, and so is theirs.
+2. **Commit.** A deliberate action — nothing commits by accident, and it cannot
+   be revised once made.
+3. **Resolve.** Both numbers appear, the lane is marked taken, lost or tied, and
+   both budgets update. Press any key or click the board to move on.
+4. **The next lane opens.** Or, after the fifth, the round is scored.
 
-The opponent's allocation is fixed **before** you touch a control, and held until
-reveal. There is no way for what you type to influence it, and no fake "thinking"
-pause before the reveal.
+The opponent's commitment for a lane is fixed **when that lane opens**, before
+you touch a control, and held until you commit. What you type cannot influence
+it. It does see what you committed to *earlier* lanes — that is the point of
+playing them in order.
 
 ---
 
@@ -88,18 +106,17 @@ pause before the reveal.
 
 | Action | How |
 |---|---|
-| Coarse allocation | Drag a lane slider |
-| Exact allocation | Type into the lane's number field |
-| Nudge by 1 | −/+ buttons, or arrow keys on a focused slider |
-| Jump by 10 | Page Up / Page Down on a focused slider |
-| Move between lanes | Tab |
-| Lock in | <kbd>Enter</kbd>, or the button |
-| Skip the reveal | Any key, or click the board |
-| Return everything to reserve | Clear |
+| Coarse commitment | Drag the open lane's slider |
+| Exact commitment | Type into its number field |
+| Nudge by 1 | −/+ buttons, or arrow keys on the focused slider |
+| Jump by 10 | Page Up / Page Down on the focused slider |
+| Commit | <kbd>Enter</kbd>, or the button |
+| Move past a resolved lane | Any key, or click the board |
+| Return the lane to zero | Clear |
 
-Every control clamps as you type, so a lane can never take points another lane
-already holds and you can never exceed 100. Committing under 100 is never
-blocked and never warned about.
+The slider's range is your **remaining** budget, not 100, so it shrinks as the
+round runs. Every control clamps as you type; you can never commit points you no
+longer have, and nothing is ever silently taken from a lane already played.
 
 The whole game is playable by keyboard alone.
 
@@ -107,157 +124,155 @@ The whole game is playable by keyboard alone.
 
 ## 5. How to think about it
 
-### Winning three lanes is the only goal
+### Three lanes is the only goal
 
-Points spent beyond what a lane needed are wasted, and points spent on a lane you
-lose are entirely wasted. A round won 3–2 counts exactly the same as 5–0. So the
-real question every round is: **which three lanes am I trying to take, and how
-little can I spend taking them?**
+A round won 3–2 counts exactly the same as 5–0. Points spent beyond what a lane
+needed are wasted, and points spent on a lane you lose are entirely wasted. The
+question is never "how do I win this lane" but **"is this one of my three, and
+what is the least it costs?"**
 
-That is also why leaving reserve is a real strategy rather than a mistake. If you
-can take three lanes with 70 points, the other 30 buy you nothing this round.
+### Conceding is a move, not a failure
 
-### Every shape has a counter
+You have five lanes and need three, so you can give away two. Giving one away for
+0 or 3 points, early, is the single strongest thing in the game: it converts a
+lane you were going to lose anyway into a budget advantage for the lanes you
+mean to take.
 
-Because lanes are permuted, none of these apply *positionally* — you cannot
-counter lane 1 specifically. What repeats is the **profile**: the shape of the
-numbers once sorted. Recognising the profile is the skill.
+The opponent does this too. When it commits 0 or 2 to a lane, it has not
+malfunctioned — it has decided this is one of the two it can afford to lose.
 
-| Profile you see | What beats it |
-|---|---|
-| Flat, ~20 everywhere | 25/25/25/25/0 — win four lanes by 5 each |
-| Four lanes at ~25, one empty | 26/26/26/0/22 — undercut three by 1, take the empty lane |
-| Three lanes at ~33, two empty | 35/34/0/0/31 — beat two by a hair, take an empty one |
-| Two fortresses ~45, scraps elsewhere | 0/0/34/33/33 — concede both fortresses, take the other three |
-| One lane at ~60 | 0/20/20/30/30 — concede it, win the remaining four |
-| Graded 34/26/20/13/7 | 0/27/21/14/8 — outbid the bottom four and keep 30 in reserve |
+### Watch the score, not just the budget
 
-The last row is worth staring at. Against a graded allocation you can win 4–1
-while spending 70 points.
+What you need changes as the round runs, and it changes what your budget has to
+do:
+
+| After | Lane score | You need | Which means |
+|---|---|---|---|
+| Lane 2 | 2–0 up | 1 of 3 | You can concede twice. Probe cheaply, take whichever they abandon |
+| Lane 2 | 1–1 | 2 of 3 | The normal case. Concede one, contest two |
+| Lane 2 | 0–2 down | all 3 | Your remaining budget must beat theirs three times running |
+
+That last row is the one to recognise early, and the budgets decide whether it is
+worth playing. Note that a tie takes the lane for nobody, so when you need all
+three you have to **beat** them three times — matching is losing.
+
+- 0–2 down with 60 against their 55: still live. You can outspend them on every
+  lane, though they can still steal one by loading it.
+- 0–2 down with 30 against their 70: gone. They can beat 30 three times over.
+  Commit 0 to all three and keep nothing — nothing carries over, and losing 0–5
+  costs exactly what losing 2–3 costs.
+
+### The endgame is arithmetic — use it
+
+Because both remaining budgets are public, the last lanes can be *calculated*
+rather than guessed:
+
+- **On lane 5**, whoever has more left takes it. Neither side has a reason to
+  hold back, so both commit everything.
+- **On lane 4**, if you need lanes 4 and 5 both, you must beat them here *and*
+  still have more than them afterwards. With 40 against their 25: commit 26 and
+  you win lane 4 by one and lane 5 with 14 against 0.
+- **Never commit more than they can afford.** If they have 12 left, 13 takes the
+  lane. Committing 30 wins the same lane and throws 17 points away.
+
+That last rule is worth internalising. The remaining-budget readout beside the
+board is not decoration — it is the cap on what any lane can cost you.
 
 ### Reading the history table
 
-The table shows both sides lane by lane, newest round on top, so the columns can
-be scanned vertically. Things worth looking for:
+Per-lane play moves most of the reading inside the round, but the table still
+carries what a single round cannot show: **habits by lane position**.
 
-- **The profile, not the positions.** Sort each opponent row in your head. Two
-  big numbers and three scraps is the same shape whether it lands on lanes 1–2 or
-  4–5.
-- **The reserve column.** A weak opponent leaves points unspent every round.
-  That is 5–15 points you get for free.
-- **A grossly oversized lane.** 50-plus in one lane usually means the other four
-  are underfunded.
-- **Numbers just above yours.** Three lanes sitting one or two points above what
-  you *usually* commit, one lane holding a large leftover, and usually exactly one
-  lane at 0 — that is the opponent modelling your habits. See §6.
-- **Your own row.** The match summary shows your average commitment per lane at
-  the end, which is where most players discover a habit they did not know they
-  had.
+- **A lane you always overcommit.** The prediction move (§6) keys on exactly
+  this, so a column of similar numbers is a column the opponent will undercut.
+- **A lane you always concede.** Equally exploitable — they take it for 1 point.
+- **The Unspent column.** A weak opponent ends rounds with points still in hand.
+  Those were free lanes you did not take.
+- **Your own row.** The match summary shows your average commitment per lane,
+  which is where most players discover a habit they did not know they had.
 
 ---
 
 ## 6. The computer opponent
 
-The opponent is built to be unpredictable but readable: patterns exist, so
-spotting them feels earned, but no pattern survives long enough to be farmed.
-It never computes a best response — Blotto has none, and a deterministic opponent
-would be solved in a handful of rounds.
+The opponent never computes a best response — Blotto has none, and a
+deterministic opponent would be solved in a handful of rounds. Instead it reads
+its own position and picks a *band*, then jitters inside it.
 
-### The shape pool
+### What it looks at
 
-It picks from eight shapes, held as *proportions* rather than fixed numbers.
+Three things, every lane: how many lanes it still **needs** (3 minus what it has
+taken), how many are **left** including this one, and what it has left to
+**spend**.
 
-| Shape | Proportions | Character |
-|---|---|---|
-| Even spread | 20/20/20/20/20 | Safe, loses to thin-and-wide |
-| Thin-and-wide | 25/25/25/25/0 | Beats even spreads 4–1 |
-| Tripod | 34/33/33/0/0 | Minimum viable win, fragile |
-| Two-fortress | 45/45/5/5/0 | Structurally a losing shape |
-| Sniper | 60/15/15/5/5 | Owns one lane, concedes the round |
-| Feint | 40/40/18/1/1 | Two fortresses plus a cheap third lane |
-| Ladder | 34/26/20/13/7 | Graded, hard to read |
-| Barbell | 35/10/10/10/35 | Strong edges, soft middle |
+| Its position | What it does |
+|---|---|
+| Round already decided — it has 3 lanes, or cannot reach 3 | Commits **0**. Points spent on a settled round are burnt |
+| Needs every lane left | Spreads what it has across them, jittered. Taking this one outright and arriving at the next empty loses the round just as surely |
+| Can afford to lose one | Weighs conceding against contesting. Sometimes concedes for 0–3 points, which is what keeps its budget for the lanes it means to take |
 
-Two-fortress usually loses, and it is in the pool deliberately. An opponent that
-never plays a losing shape has a smaller effective pool than it appears to, and
-reads as a generator producing correct answers rather than as someone making
-choices.
+It never commits so much that a later lane cannot be contested at all — a point
+per remaining lane is held back as a floor, not a strategy.
 
-### Why the same shape never looks the same twice
+### The prediction move
 
-Each time a shape is played it is scaled to the budget, **jittered** by up to ±4
-points per lane, trimmed if that overspends (largest lanes first), and then
-**permuted** onto random physical lanes. Tripod might arrive as 0/31/0/36/33 one
-round and 35/0/0/32/31 the next.
+On top of the position sits the read. It takes your **mean commitment for this
+lane** across the match, caps it by **what you can still afford this round**, and
+commits one point above that.
 
-This is the intended level of readability: you learn to recognise shapes, not
-allocations.
+The cap is the sharp part. If you have historically put 40 on lane 4 but have
+only 12 left this round, it commits 13 — not 40. It cannot be baited into
+overspending by a habit you can no longer afford.
 
-### It adapts
-
-Every shape starts equally likely. After each round the shape just played is
-weighted up if it won (×1.3), down if it lost (×0.8), and left alone on a draw.
-Two corrections keep it honest: no shape's weight can fall below 15% of its
-starting value, so nothing ever drops out of the pool permanently; and the
-weights are renormalised so the overall spread does not drift as the match runs
-long.
-
-Beat a shape repeatedly and you will see less of it. You will never stop seeing
-it entirely.
-
-### The modelling move
-
-One move is not from the pool at all. It tracks your **mean commitment per lane**
-across the match, then commits one point above that mean in three lanes chosen at
-random and dumps everything left into a fourth. If your habits are too expensive
-to undercut that way, it targets the three lanes you starve instead.
-
-It needs at least three rounds of history before it can fire, and it only fires
-on a minority of rounds — every round would just make the opponent predictable in
-a different way.
+It needs at least three rounds of history before it can fire, and it fires on a
+minority of lanes. Every lane would just make the opponent predictable in a
+different way.
 
 This is the move that punishes settling into a routine. If you commit roughly the
-same amounts every round, it will find them.
+same amount to the same lane every round, it will find it.
 
 ### Difficulty
 
-Difficulty scales **memory depth, not arithmetic**. The opponent never gets a
-bigger budget.
+Difficulty scales **memory depth and how often it plays the read**, not
+arithmetic. The opponent never gets a bigger budget, and never gets to break a
+rule you have to follow.
 
-| Tier | Shape selection | Adaptation | Modelling move | Wasted points |
-|---|---|---|---|---|
-| **Casual** | Uniform random | None | Never | Holds 5–15 back, and overstuffs one lane by 20–30 taken from the others |
-| **Standard** | Weighted | Last 5 rounds | 1 round in 5 | None |
-| **Ruthless** | Weighted | Whole match | 1 round in 3 | None |
+| Tier | Memory | Prediction fires | Wasted points |
+|---|---|---|---|
+| **Casual** | None | Never | Holds back, and sometimes dumps 15–30 more on a lane than taking it needed |
+| **Standard** | Last 5 rounds | 1 lane in 3 | None |
+| **Ruthless** | Whole match | 2 lanes in 3 | None |
 
-Casual's two mistakes are both visible in the history table — the reserve column
-and one oversized lane — which makes it the tier to learn to read the table on.
-Standard's five-round memory window keeps sliding, so a shape you punished early
-is fully rehabilitated later. Ruthless never forgets.
+Casual's mistakes are visible on the board as they happen — an absurd number on a
+lane it had already won, or a round ending with points in hand. It is the tier to
+learn the budget readout on.
 
-Changing difficulty starts a new match, since carrying learned weights across
-would make the new tier behave like the old one for several rounds.
+Standard's five-round window keeps sliding, so a habit you broke early is
+forgotten later. Ruthless never forgets.
+
+Changing difficulty starts a new match.
 
 ---
 
 ## 7. Playing another person
 
 Pick **Online**. One player opens a room and reads out the four-character code;
-the other joins with it. Everything else — lanes, reveal, history, first to 5 —
+the other joins with it. Everything else — lanes, budgets, history, first to 5 —
 is identical to solo play, except the opponent is named and is also guessing.
 
-**Nobody can peek.** The server holds each allocation until both have arrived.
-While you wait you are told only *that* your opponent has committed, never what
-to; and if they commit first, your browser has been sent a flag and nothing else.
-The round reveals the instant the second allocation lands, on both screens at
-once.
+**Nobody can peek.** For every lane, the server holds the first commitment until
+the second arrives. While you wait you are told only *that* your opponent has
+committed, never what to; and if they commit first, your browser has been sent a
+flag and nothing else. A round is five of these windows, and the guarantee holds
+in all five. The lane resolves the instant the second commitment lands, on both
+screens at once.
 
-Rounds advance and rematches start only when **both** players ask, so nobody is
-rushed off a result they are still reading.
+Lanes advance on their own. **Rounds** and rematches start only when both players
+ask, so nobody is rushed off a result they are still reading.
 
 If a connection drops, the seat is held and both players are told. Refreshing
-rejoins the same seat mid-match, including an allocation already committed that
-round. If someone leaves for good, the seat frees and the room waits for another
+rejoins the same seat **on the same lane**, including a commitment already made
+to it. If someone leaves for good, the seat frees and the room waits for another
 player. Empty rooms are cleaned up after ten minutes.
 
 ---
@@ -266,25 +281,35 @@ player. Empty rooms are cleaned up after ten minutes.
 
 | Situation | What happens |
 |---|---|
-| You commit nothing | Legal. Every lane the opponent contests goes to them; any lane they also left at 0 is a tie |
-| Both sides allocate identically | Every lane ties, the round is a draw |
+| You commit 0 to every lane | Legal. Every lane they contest goes to them; any lane they also left at 0 is a tie |
+| Both sides commit the same to every lane | Every lane ties, the round is a draw |
 | Ties leave it 2–2 | Draw. Neither side reached 3 |
+| You spend all 100 on lane 1 | You take it, then have 0 for four lanes and lose the round 1–4 unless they also run dry |
+| Both sides are out of budget | The remaining lanes are 0-against-0 ties, and the round is decided by the lanes already played |
 | Long run of draws | The match simply continues; draws are counted separately |
-| A very long match | The history scrolls; nothing is truncated |
-| You try to exceed 100 | The control clamps to what is available. Points are never silently taken from another lane |
+| You try to exceed what you have left | The control clamps. Points are never taken from a lane already played |
 
 ---
 
-## 9. Two design notes
+## 9. Three design notes
 
-**The history table is not a nice-to-have.** Against a person, reading patterns
-*is* the game. Against a computer, a player who cannot see the history concludes
-the opponent is random, decides the game is a coin flip, and stops. The table is
-what converts "random opponent" into "opponent with tendencies", so it stays on
-screen next to the board rather than behind a menu.
+**The endgame is knowingly thin.** Full reveal plus one shared budget means the
+last lane is settled before it opens: both sides know both piles, neither gains
+from holding back, and the bigger pile wins. That is arithmetic, not a decision.
+The trade was made on purpose — it is the price of the information that makes
+lanes 1–3 interesting, and those are the lanes the player actually plays. If it
+ever needs changing, the levers are to hide the amount and show only the winner,
+to keep running totals private, or to allow a hidden reserve.
 
-**The opponent is deliberately not smarter than this.** Jitter, permutation and a
-shifting weight distribution are already enough to be unbeatable by rote. Any
-additional cleverness would make it *more* deterministic, not less — and a
+**The history table is a smaller part of the game than it was.** When a whole
+round revealed at once, reading tendencies across rounds *was* the game. Now most
+of the reading happens inside the round, live. The table survives because it
+still shows the one thing a single round cannot — which lane you always
+overcommit and which you always abandon — and that is exactly what the prediction
+move hunts for.
+
+**The opponent is deliberately not smarter than this.** It would be easy to give
+it a full game-tree search of the remaining lanes; the endgame is small enough to
+solve exactly. That would make it *more* deterministic, not less, and a
 deterministic Blotto opponent is one the player solves once and then beats
-forever.
+forever. Position-plus-jitter is already enough to be unbeatable by rote.

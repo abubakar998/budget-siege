@@ -1,24 +1,28 @@
 /**
  * Wiring: match state → board, history, summary — for a solo match against the
  * computer or an online match against another person in a room.
+ *
+ * A round is five lanes contested one at a time, so the cycle here is per lane,
+ * not per round: open a lane, take a commitment, resolve it, open the next. The
+ * round only ends when the fifth one resolves.
  */
 import { Match, networkSource } from './match.js';
-import { WINS_FOR_MATCH } from './rules.js';
+import { LANE_COUNT, WINS_FOR_MATCH } from './rules.js';
 import { OnlineSession } from './net/session.js';
 import { createBoard } from './ui/board.js';
 import { renderHistory } from './ui/history.js';
 import { playReveal } from './ui/reveal.js';
 import { hideSummary, renderSummary, setSummaryStatus } from './ui/summary.js';
 
-/** Development-only: `?debug=1` logs the shape the opponent played. */
-const DEBUG = new URLSearchParams(location.search).has('debug');
-
 const el = (id) => document.getElementById(id);
 const ui = {
   lanes: el('lanes'),
-  reserveValue: el('reserve-value'),
+  remainingValue: el('remaining-value'),
   committedValue: el('committed-value'),
+  opponentRemainingValue: el('opponent-remaining-value'),
+  opponentBudgetLabel: el('opponent-budget-label'),
   roundNumber: el('round-number'),
+  laneNumber: el('lane-number'),
   phaseLabel: el('phase-label'),
   verdict: el('verdict'),
   netStatus: el('net-status'),
@@ -36,7 +40,7 @@ const ui = {
   difficulty: el('difficulty'),
   difficultyBlock: el('difficulty-block'),
   clear: el('clear'),
-  lock: el('lock'),
+  commit: el('commit'),
   skip: el('skip'),
   next: el('next'),
   overlay: el('summary-overlay'),
@@ -61,8 +65,10 @@ const ui = {
 
 const board = createBoard({
   root: ui.lanes,
-  reserveValue: ui.reserveValue,
+  remainingValue: ui.remainingValue,
   committedValue: ui.committedValue,
+  opponentRemainingValue: ui.opponentRemainingValue,
+  onCommit: () => commitLane(),
 });
 
 /** @type {Match | null} */
@@ -72,13 +78,12 @@ let session = null;
 /** @type {ReturnType<typeof playReveal> | null} */
 let reveal = null;
 let mode = 'solo';
-let awaitingRematch = false;
 
 const PHASE_LABEL = {
-  allocating: 'Allocate',
-  waiting: 'Committed',
-  revealing: 'Revealing',
-  resolved: 'Resolved',
+  committing: 'Commit',
+  waitingStep: 'Committed',
+  revealingStep: 'Resolving',
+  roundResolved: 'Round over',
   matchOver: 'Match over',
 };
 
@@ -103,6 +108,7 @@ function setOpponentLabel(name) {
   board.setOpponentLabel(name);
   ui.scoreAiLabel.textContent = name;
   ui.tallyAiLabel.textContent = name;
+  ui.opponentBudgetLabel.textContent = `${name} has`;
 }
 
 function netStatus(text) {
@@ -127,77 +133,92 @@ function enterMatch(newMatch) {
 }
 
 function startRound() {
-  board.startAllocating();
+  board.startRound();
   ui.roundNumber.textContent = String(match.roundNumber);
-  ui.phaseLabel.textContent = PHASE_LABEL.allocating;
   ui.verdict.textContent = '';
   ui.verdict.className = 'verdict';
-  ui.tally.hidden = true;
-  ui.tallyPlayer.textContent = '0';
-  ui.tallyAi.textContent = '0';
   netStatus(null);
-  showActions({ clear: true, lock: true, skip: false, next: false });
+  openLane();
 }
 
-async function lockIn() {
-  if (!match || match.phase !== 'allocating') return;
+/** Hand the controls to the lane the match says is in play. */
+function openLane() {
+  board.setBudgets(match.remaining, match.opponentRemaining);
+  board.openLane(match.step, match.remaining);
+  ui.laneNumber.textContent = String(match.step + 1);
+  ui.phaseLabel.textContent = PHASE_LABEL.committing;
+  syncTally();
+  showActions({ clear: true, commit: true, skip: false, next: false });
+  ui.commit.textContent = `Commit to lane ${match.step + 1}`;
+}
 
-  const allocation = board.values;
+async function commitLane() {
+  if (!match || match.phase !== 'committing') return;
+
+  const amount = board.value;
   const round = match.roundNumber;
-  const record = match.lockIn(allocation);
-  board.lock();
+  const step = match.step;
 
-  if (record) {
-    beginReveal(record);
+  let resolved;
+  try {
+    resolved = match.commitLane(amount);
+  } catch (error) {
+    netStatus(error.message);
+    return;
+  }
+  board.lockActive();
+
+  if (resolved) {
+    beginReveal(resolved);
     return;
   }
 
   // Online: committed, but the other side has not. The server holds this
-  // allocation until theirs arrives.
-  ui.phaseLabel.textContent = PHASE_LABEL.waiting;
-  showActions({ clear: false, lock: false, skip: false, next: false });
-  netStatus(`Committed. Waiting for ${opponentLabel()}…`);
+  // commitment until theirs arrives.
+  ui.phaseLabel.textContent = PHASE_LABEL.waitingStep;
+  showActions({ clear: false, commit: false, skip: false, next: false });
+  netStatus(`Committed to lane ${step + 1}. Waiting for ${opponentLabel()}…`);
 
   try {
-    await session.allocate(round, allocation);
+    await session.commit(round, step, amount);
   } catch (error) {
-    netStatus(`Could not send your allocation: ${error.message}`);
+    netStatus(`Could not send your commitment: ${error.message}`);
   }
 }
 
-function beginReveal(record) {
-  if (DEBUG && record.aiShapeName) {
-    console.debug(
-      `[round ${record.roundNumber}] opponent shape: ${record.aiShapeName}`,
-      record.aiAlloc,
-    );
-  }
-
-  board.lock();
-  ui.phaseLabel.textContent = PHASE_LABEL.revealing;
-  ui.tally.hidden = false;
+/** Show one lane's result, then open the next lane or finish the round. */
+function beginReveal(resolved) {
+  ui.phaseLabel.textContent = PHASE_LABEL.revealingStep;
   netStatus(null);
-  showActions({ clear: false, lock: false, skip: true, next: false });
+  showActions({ clear: false, commit: false, skip: true, next: false });
   ui.skip.focus();
 
-  let playerLanes = 0;
-  let aiLanes = 0;
+  // Under reduced motion playReveal finishes synchronously, so onDone can run
+  // before the controller exists. Track that rather than assigning into `reveal`
+  // from inside the callback.
+  let settled = false;
 
-  reveal = playReveal({
-    onLane: (index) => {
-      board.revealLane(index, record);
-      const winner = record.laneWinners[index];
-      if (winner === 'player') ui.tallyPlayer.textContent = String(++playerLanes);
-      if (winner === 'ai') ui.tallyAi.textContent = String(++aiLanes);
+  const controller = playReveal({
+    onShow: () => {
+      board.revealLane(resolved);
+      board.setBudgets(resolved.playerRemaining, resolved.aiRemaining);
+      syncTally();
     },
-    onDone: () => finishRound(record),
+    onDone: () => {
+      settled = true;
+      const record = match.completeReveal();
+      if (record) finishRound(record);
+      else openLane();
+    },
   });
+
+  reveal = settled ? null : controller;
 }
 
 function finishRound(record) {
-  match.completeReveal();
   syncScores();
   renderHistoryPanel();
+  syncTally();
 
   const outcome =
     record.outcome === 'player'
@@ -210,14 +231,19 @@ function finishRound(record) {
   ui.phaseLabel.textContent = PHASE_LABEL[match.phase];
 
   if (match.phase === 'matchOver') {
-    showActions({ clear: false, lock: false, skip: false, next: false });
-    awaitingRematch = false;
+    showActions({ clear: false, commit: false, skip: false, next: false });
     renderSummary(ui.overlay, match, { onRematch: handleRematch });
     return;
   }
 
-  showActions({ clear: false, lock: false, skip: false, next: true });
+  showActions({ clear: false, commit: false, skip: false, next: true });
   ui.next.focus();
+}
+
+function syncTally() {
+  const { player, ai } = match.laneScore;
+  ui.tallyPlayer.textContent = String(player);
+  ui.tallyAi.textContent = String(ai);
 }
 
 function syncScores() {
@@ -232,9 +258,9 @@ function renderHistoryPanel() {
   renderHistory(ui.historyScroll, match.rounds, { opponentLabel: opponentLabel() });
 }
 
-function showActions({ clear, lock, skip, next }) {
+function showActions({ clear, commit, skip, next }) {
   ui.clear.hidden = !clear;
-  ui.lock.hidden = !lock;
+  ui.commit.hidden = !commit;
   ui.skip.hidden = !skip;
   ui.next.hidden = !next;
 }
@@ -244,7 +270,6 @@ function handleRematch(button) {
     startSolo();
     return;
   }
-  awaitingRematch = true;
   button.disabled = true;
   button.textContent = 'Ready';
   setSummaryStatus(ui.overlay, `Waiting for ${opponentLabel()} to accept…`);
@@ -274,17 +299,21 @@ function attachSession(newSession) {
     .on('hello', onHello)
     .on('opponent', onOpponentChange)
     .on('locked', (detail) => {
-      if (match?.phase === 'allocating') netStatus(`${detail.name} has committed. You have not.`);
+      if (match?.phase === 'committing') {
+        netStatus(`${detail.name} has committed to lane ${detail.step + 1}. You have not.`);
+      }
     })
-    .on('reveal', onReveal)
+    .on('step-revealed', onStepRevealed)
+    .on('round-complete', () => {
+      // The match reaches the same conclusion from the fifth lane on its own.
+    })
     .on('round', () => {
       if (!match) return;
-      if (match.phase === 'resolved') match.nextRound();
+      if (match.phase === 'roundResolved') match.nextRound();
       startRound();
-      board.focusFirst();
+      board.focusActive();
     })
     .on('rematch', () => {
-      awaitingRematch = false;
       hideSummary(ui.overlay);
       enterMatch(newOnlineMatch());
     })
@@ -304,8 +333,8 @@ const newOnlineMatch = () =>
 
 /**
  * The room's view of the world, sent on every (re)connect. Rebuilding the match
- * from the round log is what lets a refresh or a dropped connection rejoin a
- * game in progress.
+ * from the round log and this round's resolved lanes is what lets a refresh or
+ * a dropped connection rejoin a game in progress — on the same lane it left.
  */
 function onHello(detail) {
   ui.roomCode.textContent = detail.code;
@@ -320,45 +349,60 @@ function onHello(detail) {
     return;
   }
 
-  const alreadyCurrent =
-    match &&
-    match.rounds.length === detail.history.length &&
-    !(detail.mine && match.phase === 'allocating');
-  if (alreadyCurrent) {
-    setOpponentLabel(session.opponentName);
-    renderHistoryPanel();
-    return;
-  }
-
   reveal?.cancel();
   reveal = null;
 
   const rebuilt = newOnlineMatch();
+
+  // Completed rounds, replayed lane by lane.
   for (const entry of detail.history) {
-    rebuilt.lockIn(entry.mine);
-    rebuilt.receiveOpponentAllocation(entry.theirs);
-    rebuilt.completeReveal();
+    for (let lane = 0; lane < LANE_COUNT; lane++) {
+      rebuilt.commitLane(entry.mine[lane]);
+      rebuilt.receiveOpponentCommitment(lane, entry.theirs[lane]);
+      rebuilt.completeReveal();
+    }
     if (!rebuilt.isOver) rebuilt.nextRound();
+  }
+
+  // Lanes of the round in progress that have already resolved.
+  for (const step of detail.steps) {
+    rebuilt.commitLane(step.mine);
+    rebuilt.receiveOpponentCommitment(step.lane, step.theirs);
+    rebuilt.completeReveal();
   }
 
   hideSummary(ui.overlay);
   enterMatch(rebuilt);
 
+  // enterMatch cleared the board, so repaint the lanes this round already
+  // settled, then hand the controls back to the lane that was open.
+  if (detail.steps.length) {
+    for (const step of detail.steps) {
+      board.revealLane({
+        lane: step.lane,
+        player: step.mine,
+        ai: step.theirs,
+        winner: rebuilt.laneResults[step.lane].winner,
+      });
+    }
+    openLane();
+  }
+
   if (rebuilt.isOver) {
-    showActions({ clear: false, lock: false, skip: false, next: false });
+    showActions({ clear: false, commit: false, skip: false, next: false });
     renderSummary(ui.overlay, rebuilt, { onRematch: handleRematch });
     return;
   }
 
-  if (detail.mine) {
-    // We had already committed this round before the connection dropped.
-    match.lockIn(detail.mine);
-    board.lock();
-    ui.phaseLabel.textContent = PHASE_LABEL.waiting;
-    showActions({ clear: false, lock: false, skip: false, next: false });
-    netStatus(`Committed. Waiting for ${opponentLabel()}…`);
-  } else if (detail.opponentLocked) {
-    netStatus(`${session.opponentName} has committed. You have not.`);
+  if (detail.mine !== null && detail.mine !== undefined) {
+    // We had already committed to the open lane before the connection dropped.
+    match.commitLane(detail.mine);
+    board.lockActive();
+    ui.phaseLabel.textContent = PHASE_LABEL.waitingStep;
+    showActions({ clear: false, commit: false, skip: false, next: false });
+    netStatus(`Committed to lane ${match.step + 1}. Waiting for ${opponentLabel()}…`);
+  } else if (detail.opponentCommitted) {
+    netStatus(`${session.opponentName} has committed to this lane. You have not.`);
   }
 }
 
@@ -381,14 +425,14 @@ function onOpponentChange(detail) {
   if (!match) enterMatch(newOnlineMatch());
 }
 
-function onReveal(detail) {
+function onStepRevealed(detail) {
   if (!match) return;
-  if (match.phase !== 'waiting') {
+  if (match.phase !== 'waitingStep') {
     // Out of step with the room; the next hello will resynchronise us.
-    console.warn(`Ignoring reveal received during phase "${match.phase}"`);
+    console.warn(`Ignoring a lane result received during phase "${match.phase}"`);
     return;
   }
-  beginReveal(match.receiveOpponentAllocation(detail.theirs));
+  beginReveal(match.receiveOpponentCommitment(detail.step, detail.theirs));
 }
 
 async function goOnline() {
@@ -448,19 +492,19 @@ ui.modeOnline.addEventListener('click', () => setMode('online'));
 
 ui.clear.addEventListener('click', () => {
   board.clear();
-  board.focusFirst();
+  board.focusActive();
 });
-ui.lock.addEventListener('click', lockIn);
+ui.commit.addEventListener('click', commitLane);
 ui.skip.addEventListener('click', () => reveal?.skip());
 
 ui.next.addEventListener('click', async () => {
   if (mode === 'solo') {
     match.nextRound();
     startRound();
-    board.focusFirst();
+    board.focusActive();
     return;
   }
-  showActions({ clear: false, lock: false, skip: false, next: false });
+  showActions({ clear: false, commit: false, skip: false, next: false });
   netStatus(`Ready. Waiting for ${opponentLabel()}…`);
   try {
     await session.requestNext(match.roundNumber);
@@ -514,23 +558,23 @@ document.addEventListener('keydown', (event) => {
   if (!match || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.target.matches('input[type="text"]')) return;
 
-  if (match.phase === 'allocating' && event.key === 'Enter') {
+  if (match.phase === 'committing' && event.key === 'Enter') {
     event.preventDefault();
-    lockIn();
+    commitLane();
     return;
   }
 
-  // Any key skips the reveal, except keys the focused button already handles.
-  if (match.phase === 'revealing' && reveal && !reveal.done) {
+  // Any key moves past a resolved lane, except keys the focused button handles.
+  if (match.phase === 'revealingStep' && reveal && !reveal.done) {
     if (event.key === 'Tab') return;
     event.preventDefault();
     reveal.skip();
   }
 });
 
-// A click anywhere on the board also skips the reveal.
+// A click anywhere on the board also moves past a resolved lane.
 ui.boardPanel.addEventListener('click', (event) => {
-  if (match?.phase !== 'revealing' || !reveal || reveal.done) return;
+  if (match?.phase !== 'revealingStep' || !reveal || reveal.done) return;
   if (event.target.closest('button')) return;
   reveal.skip();
 });

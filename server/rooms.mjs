@@ -1,21 +1,25 @@
 /**
  * Two-player rooms.
  *
- * The server is a trusted relay, which is the whole point: it accepts each
- * side's allocation and **holds it** until both have arrived, then broadcasts
- * the pair. Neither client can learn the other's numbers while it can still
- * change its own — the only thing a waiting player is told is *that* their
- * opponent has committed, never what to.
+ * The server is a trusted relay, which is the whole point: for each lane it
+ * accepts each side's commitment and **holds it** until both have arrived, then
+ * broadcasts the pair. Neither client can learn the other's number while it can
+ * still change its own — the only thing a waiting player is told is *that* their
+ * opponent has committed, never what to. A round is five of these windows, not
+ * one, so the guarantee has to hold five times.
  *
- * It deliberately does not resolve rounds. `resolveRound` is pure, so both
- * clients computing it from the same pair of allocations cannot disagree.
+ * It deliberately does not resolve anything. `resolveLane` is pure, so both
+ * clients computing a lane from the same pair of commitments cannot disagree,
+ * and neither the lane winner nor the round outcome is the server's to decide.
  *
- * Transport is SSE down (one long-lived GET per player) and POST up. That
- * needs no dependencies and no framing code, and a game of one decision per
- * round does not need anything faster.
+ * It does now track the budget draw-down, because it must: a commitment is only
+ * legal against what that seat has left, and only the server sees both seats.
+ *
+ * Transport is SSE down (one long-lived GET per player) and POST up. That needs
+ * no dependencies and no framing code.
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { isValidAllocation } from '../src/rules.js';
+import { BUDGET, LANE_COUNT, committed, emptyCommitments, isValidCommitment } from '../src/rules.js';
 
 /** No O/0/I/1 — codes get read out loud. */
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -49,7 +53,11 @@ function createRoom() {
     /** @type {(Player|null)[]} */
     seats: [null, null],
     round: 1,
-    /** Held until both are in. This is the fairness mechanism. */
+    /** Lane in play. Reaches LANE_COUNT when the round is complete. */
+    step: 0,
+    /** This round's *resolved* commitments per seat, indexed by lane. */
+    current: [emptyCommitments(), emptyCommitments()],
+    /** The open lane's commitments, held until both are in. The fairness mechanism. */
     pending: [null, null],
     /** Completed rounds: { round, allocations: [seat0, seat1] }. */
     history: [],
@@ -57,6 +65,15 @@ function createRoom() {
   };
   rooms.set(code, room);
   return room;
+}
+
+/** What a seat may still commit. Counts resolved lanes only. */
+const remainingFor = (room, seat) => BUDGET - committed(room.current[seat]);
+
+function resetRound(room) {
+  room.step = 0;
+  room.current = [emptyCommitments(), emptyCommitments()];
+  room.pending = [null, null];
 }
 
 function addPlayer(room, name) {
@@ -118,25 +135,39 @@ function broadcast(room, type, data) {
 /** What each player is told about the room, from their own side of it. */
 function roomStateFor(room, player) {
   const opponent = opponentOf(room, player);
+  const mine = room.current[player.seat];
+  const theirs = room.current[1 - player.seat];
+
   return {
     code: room.code,
     seat: player.seat,
     name: player.name,
     round: room.round,
+    step: room.step,
     opponent: opponent && {
       name: opponent.name,
       connected: Boolean(opponent.stream),
     },
-    // Rounds already revealed to both sides.
+    // Rounds already complete, revealed to both sides.
     history: room.history.map((entry) => ({
       round: entry.round,
       mine: entry.allocations[player.seat],
       theirs: entry.allocations[1 - player.seat],
     })),
-    // Only ever this player's own pending allocation, so a reconnecting client
-    // can restore what it already committed this round.
+    // Lanes of the round in progress that have already resolved. Both sides of
+    // these are public; that is what resolving them means.
+    steps: mine
+      .map((amount, lane) =>
+        amount === null ? null : { lane, mine: amount, theirs: theirs[lane] },
+      )
+      .filter(Boolean),
+    // Only ever this player's own held commitment, so a reconnecting client can
+    // restore what it already committed to the open lane.
     mine: room.pending[player.seat],
-    opponentLocked: room.pending[1 - player.seat] !== null,
+    // A flag, never an amount.
+    opponentCommitted: room.pending[1 - player.seat] !== null,
+    remaining: remainingFor(room, player.seat),
+    opponentRemaining: remainingFor(room, 1 - player.seat),
     awaitingNext: room.acks.next[player.seat],
     awaitingRematch: room.acks.rematch[player.seat],
   };
@@ -216,43 +247,73 @@ function openStream(room, player, request, response) {
   response.on('close', close);
 }
 
-function submitAllocation(room, player, body) {
-  const { round, allocation } = body;
+/**
+ * One lane commitment from one seat. Held if it is the first of the pair,
+ * released to both if it is the second.
+ */
+function submitCommitment(room, player, body) {
+  const { round, step, amount } = body;
 
   if (round !== room.round) {
     throw new HttpError(409, `Round ${round} is not the round in play (${room.round})`);
   }
-  if (!Array.isArray(allocation) || !isValidAllocation(allocation)) {
-    throw new HttpError(400, 'Invalid allocation');
+  if (room.step >= LANE_COUNT) {
+    throw new HttpError(409, 'This round is complete — both players must start the next one');
+  }
+  if (step !== room.step) {
+    throw new HttpError(409, `Lane ${step} is not the lane in play (${room.step})`);
+  }
+  if (!isValidCommitment(amount, remainingFor(room, player.seat))) {
+    throw new HttpError(400, `Invalid commitment: ${remainingFor(room, player.seat)} remaining`);
   }
   if (room.pending[player.seat] !== null) {
-    throw new HttpError(409, 'Already committed this round');
+    throw new HttpError(409, 'Already committed to this lane');
   }
   if (!opponentOf(room, player)) {
     throw new HttpError(409, 'No opponent in the room');
   }
 
-  room.pending[player.seat] = allocation.map(Number);
+  room.pending[player.seat] = amount;
 
   const opponent = opponentOf(room, player);
   if (room.pending[1 - player.seat] === null) {
     // The opponent learns only that a commitment exists.
-    send(opponent, 'locked', { seat: player.seat, name: player.name });
+    send(opponent, 'locked', { seat: player.seat, name: player.name, round: room.round, step });
     return { status: 'waiting' };
   }
 
-  const allocations = [room.pending[0], room.pending[1]];
-  room.history.push({ round: room.round, allocations });
+  const lane = room.step;
+  const commitments = [room.pending[0], room.pending[1]];
+  room.current[0][lane] = commitments[0];
+  room.current[1][lane] = commitments[1];
   room.pending = [null, null];
-  room.acks.next = [false, false];
+  room.step += 1;
 
   for (const seated of room.seats) {
-    send(seated, 'reveal', {
+    send(seated, 'step-revealed', {
       round: room.round,
-      mine: allocations[seated.seat],
-      theirs: allocations[1 - seated.seat],
+      step: lane,
+      mine: commitments[seated.seat],
+      theirs: commitments[1 - seated.seat],
+      remaining: remainingFor(room, seated.seat),
+      opponentRemaining: remainingFor(room, 1 - seated.seat),
     });
   }
+
+  if (room.step >= LANE_COUNT) {
+    const allocations = [room.current[0].slice(), room.current[1].slice()];
+    room.history.push({ round: room.round, allocations });
+    room.acks.next = [false, false];
+    for (const seated of room.seats) {
+      send(seated, 'round-complete', {
+        round: room.round,
+        mine: allocations[seated.seat],
+        theirs: allocations[1 - seated.seat],
+      });
+    }
+    return { status: 'round-complete' };
+  }
+
   return { status: 'revealed' };
 }
 
@@ -267,14 +328,15 @@ function acknowledge(room, player, kind) {
   }
 
   room.acks[kind] = [false, false];
-  room.pending = [null, null];
 
   if (kind === 'next') {
     room.round += 1;
+    resetRound(room);
     broadcast(room, 'round', { round: room.round });
   } else {
     room.round = 1;
     room.history = [];
+    resetRound(room);
     broadcast(room, 'rematch', { round: room.round });
   }
   return { status: 'started' };
@@ -347,11 +409,21 @@ export async function handleApi(request, response, url) {
 
     if (request.method !== 'POST') throw new HttpError(405, 'Use POST');
     const body = await readJson(request);
+
+    // A tab left open from before lanes were contested one at a time. Say so,
+    // rather than letting a bare 404 look like a broken server.
+    if (action === 'allocate') {
+      throw new HttpError(
+        409,
+        'This page is out of date — reload it. Lanes are now committed one at a time.',
+      );
+    }
+
     const player = authenticate(room, body.token);
 
     switch (action) {
-      case 'allocate':
-        json(response, 200, submitAllocation(room, player, body));
+      case 'commit':
+        json(response, 200, submitCommitment(room, player, body));
         return true;
       case 'next':
         json(response, 200, acknowledge(room, player, 'next'));

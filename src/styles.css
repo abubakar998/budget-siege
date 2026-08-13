@@ -300,7 +300,36 @@ main {
   border-radius: 99px;
 }
 
-/* Reserve is the single most important number on the screen. */
+.lane-marker {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+}
+
+.lane-marker-label,
+.lane-marker-of {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+
+.lane-marker-value {
+  font: 600 16px/1 var(--mono);
+  color: var(--player);
+}
+
+.budgets {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+/* What is left to spend is the single most important number on the screen —
+   for both sides, once a lane has resolved. */
 .reserve {
   display: grid;
   grid-template-columns: auto auto;
@@ -337,6 +366,16 @@ main {
 }
 
 .reserve.is-spent .reserve-value {
+  color: var(--faint);
+}
+
+/* The opponent's budget is public, but it is their number, not the player's. */
+.reserve--ai .reserve-value {
+  color: var(--ai);
+  font-size: 34px;
+}
+
+.reserve--ai .reserve-label {
   color: var(--faint);
 }
 
@@ -426,6 +465,37 @@ main {
 
 .lane:not(.is-revealed) .side--ai .side-value {
   color: var(--faint);
+}
+
+/* Step states: exactly one lane takes input, and it is unmistakable which. */
+.lane.is-waiting {
+  opacity: 0.45;
+}
+
+.lane.is-waiting .side-value {
+  color: var(--faint);
+}
+
+.lane.is-active {
+  border-color: var(--player);
+  box-shadow: 0 0 0 1px var(--player-dim), 0 10px 30px -18px var(--player);
+}
+
+.lane.is-committed {
+  border-color: var(--line);
+  opacity: 0.8;
+}
+
+.lane.is-committed .lane-badge::after {
+  content: 'Committed';
+  color: var(--muted);
+}
+
+/* A lane that is not taking input has nothing to drag: collapse it to its
+   numbers so five closed lanes and one open one fit together. */
+.lane:not(.is-active) .lane-slider,
+.lane:not(.is-active) .lane-fine {
+  display: none;
 }
 
 /* Reveal states */

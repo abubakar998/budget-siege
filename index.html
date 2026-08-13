@@ -11,7 +11,7 @@
       <header class="topbar">
         <div class="brand">
           <h1>Budget Siege</h1>
-          <p class="tagline">Five lanes. One hundred points. Committed blind.</p>
+          <p class="tagline">Five lanes, one at a time. One hundred points to last them all.</p>
         </div>
 
         <div class="difficulty" id="difficulty-block">
@@ -113,21 +113,34 @@
             <div class="round-marker">
               <span class="round-label">Round</span>
               <span class="round-number" id="round-number">1</span>
-              <span class="phase-label" id="phase-label">Allocate</span>
+              <span class="lane-marker">
+                <span class="lane-marker-label">Lane</span>
+                <span class="lane-marker-value" id="lane-number">1</span>
+                <span class="lane-marker-of">of 5</span>
+              </span>
+              <span class="phase-label" id="phase-label">Commit</span>
             </div>
 
-            <div class="reserve" id="reserve">
-              <span class="reserve-label">Reserve</span>
-              <span class="reserve-value" id="reserve-value" aria-live="polite">100</span>
-              <span class="reserve-sub">
-                <span id="committed-value">0</span> of 100 committed
-              </span>
+            <div class="budgets">
+              <div class="reserve" id="reserve">
+                <span class="reserve-label">You have</span>
+                <span class="reserve-value" id="remaining-value" aria-live="polite">100</span>
+                <span class="reserve-sub">
+                  <span id="committed-value">0</span> on this lane
+                </span>
+              </div>
+
+              <div class="reserve reserve--ai" id="opponent-reserve">
+                <span class="reserve-label" id="opponent-budget-label">Opponent has</span>
+                <span class="reserve-value" id="opponent-remaining-value">100</span>
+                <span class="reserve-sub">for the lanes left</span>
+              </div>
             </div>
           </div>
 
           <ol class="lanes" id="lanes"></ol>
 
-          <div class="tally" id="tally" hidden>
+          <div class="tally" id="tally">
             <span class="tally-side tally-side--player">
               <span class="tally-label">You</span>
               <span class="tally-value" id="tally-player">0</span>
@@ -144,14 +157,15 @@
 
           <div class="actions">
             <button type="button" id="clear" class="btn">Clear</button>
-            <button type="button" id="lock" class="btn btn--primary">Lock in</button>
-            <button type="button" id="skip" class="btn" hidden>Skip reveal</button>
+            <button type="button" id="commit" class="btn btn--primary">Commit to lane 1</button>
+            <button type="button" id="skip" class="btn" hidden>Continue</button>
             <button type="button" id="next" class="btn btn--primary" hidden>Next round</button>
           </div>
 
           <p class="hint">
-            Tab between lanes, arrows to nudge by 1, Page&nbsp;Up/Down by 10, or type an
-            exact number. <kbd>Enter</kbd> locks in. Unspent points are legal.
+            Arrows nudge by 1, Page&nbsp;Up/Down by 10, or type an exact number.
+            <kbd>Enter</kbd> commits to the open lane. Committing 0 is legal — and
+            sometimes right, because what you spend here is gone from the lanes after it.
           </p>
         </section>
 

@@ -1,25 +1,28 @@
 /**
- * Reveal sequencing: lanes resolve one at a time, left to right, so the player
- * can feel the round being decided at lane 3 or 4.
+ * Reveal timing for one lane.
  *
- * There is no fake "thinking" delay before the reveal — the opponent committed
- * at the start of the round and players see through invented tension.
+ * A round is five decisions now, not one, so there is nothing to stagger — the
+ * lane the player just committed to shows its result and the next one opens.
+ * The pause exists only so the result registers before the controls move on;
+ * it is not invented tension, and any key or click cuts it short.
+ *
+ * Under `prefers-reduced-motion` the pause is skipped entirely. It cannot skip
+ * the *steps* — each is a decision the player has to make — so it degrades to
+ * no transition per step rather than to a single combined reveal.
  */
-import { LANE_COUNT } from '../rules.js';
 
-export const LANE_DELAY_MS = 500;
+export const LANE_DELAY_MS = 900;
 
 export const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
   window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 /**
- * @param {(index: number) => void} onLane called per lane, in order
- * @param {() => void} onDone called once every lane is out
+ * @param {() => void} onShow  paint the lane result — always called immediately
+ * @param {() => void} onDone  hand control back; the next lane opens here
  * @returns {{skip: () => void, cancel: () => void, done: boolean}}
  */
-export function playReveal({ onLane, onDone, delay = LANE_DELAY_MS, instant = false }) {
-  let index = 0;
+export function playReveal({ onShow, onDone, delay = LANE_DELAY_MS, instant = false }) {
   let timer = null;
   let finished = false;
 
@@ -30,34 +33,23 @@ export function playReveal({ onLane, onDone, delay = LANE_DELAY_MS, instant = fa
     onDone();
   };
 
-  const step = () => {
-    onLane(index);
-    index += 1;
-    if (index >= LANE_COUNT) finish();
-    else timer = setTimeout(step, delay);
-  };
+  // The result is painted at once; only moving on is delayed.
+  onShow();
 
   const controller = {
     get done() {
       return finished;
     },
-    /** Reveal everything remaining at once. */
-    skip() {
-      clearTimeout(timer);
-      while (index < LANE_COUNT) {
-        onLane(index);
-        index += 1;
-      }
-      finish();
-    },
+    /** Stop waiting and open the next lane now. */
+    skip: finish,
     cancel() {
       clearTimeout(timer);
       finished = true;
     },
   };
 
-  if (instant || prefersReducedMotion()) controller.skip();
-  else step();
+  if (instant || prefersReducedMotion()) finish();
+  else timer = setTimeout(finish, delay);
 
   return controller;
 }

@@ -1,14 +1,13 @@
 /**
  * The history table.
  *
- * This is the feature that turns "random opponent" into "opponent with
- * tendencies". Both sides are shown together, aligned by lane, so the columns
- * can be scanned vertically. It is never hidden behind a menu, and it shows the
- * full match — the container scrolls rather than the data being truncated.
- *
- * Note what is absent: `record.aiShapeName` never reaches the DOM.
+ * Lanes are contested one at a time now, so a round's story is mostly told as
+ * it happens. What survives here is the shape across rounds: both sides aligned
+ * by lane, so the columns can be scanned vertically for the habits that per-lane
+ * play does not surface — which lane a side always overcommits, which it always
+ * starves. It is never hidden behind a menu, and it shows the full match.
  */
-import { LANE_COUNT, reserveOf } from '../rules.js';
+import { LANE_COUNT, remainingBudget } from '../rules.js';
 
 const outcomeText = (outcome, opponentLabel) =>
   outcome === 'player' ? 'You won' : outcome === 'ai' ? `${opponentLabel} won` : 'Draw';
@@ -32,7 +31,7 @@ export function renderHistory(container, rounds, { opponentLabel = 'Opponent' } 
   const headRow = document.createElement('tr');
   headRow.append(th('Round'), th('Side'));
   for (let lane = 0; lane < LANE_COUNT; lane++) headRow.append(th(`L${lane + 1}`, 'num'));
-  headRow.append(th('Res.', 'num'), th('Lanes', 'num'), th('Result'));
+  headRow.append(th('Unspent', 'num'), th('Lanes', 'num'), th('Result'));
   head.append(headRow);
   table.append(head);
 
@@ -59,7 +58,7 @@ function roundRows(round, opponentLabel) {
     playerRow.append(laneCell(round.playerAlloc[lane], round.laneWinners[lane], 'player'));
   }
   playerRow.append(
-    td(String(reserveOf(round.playerAlloc)), 'num muted'),
+    td(String(remainingBudget(round.playerAlloc)), 'num muted'),
     td(String(round.playerLanes), 'num strong'),
   );
 
@@ -76,7 +75,7 @@ function roundRows(round, opponentLabel) {
     aiRow.append(laneCell(round.aiAlloc[lane], round.laneWinners[lane], 'ai'));
   }
   aiRow.append(
-    td(String(reserveOf(round.aiAlloc)), 'num muted'),
+    td(String(remainingBudget(round.aiAlloc)), 'num muted'),
     td(String(round.aiLanes), 'num strong'),
   );
 

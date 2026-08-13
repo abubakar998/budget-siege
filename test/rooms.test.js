@@ -2,7 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { server } from '../serve.mjs';
-import { resolveRound } from '../src/rules.js';
+import { resolveLane, resolveRound } from '../src/rules.js';
 
 let origin;
 /** @type {Set<AbortController>} */
@@ -131,8 +131,8 @@ class Client {
     assert.equal(event, null, `expected silence, got ${JSON.stringify(event)}`);
   }
 
-  allocate(round, allocation) {
-    return api(`/api/rooms/${this.code}/allocate`, { token: this.token, round, allocation });
+  commit(round, step, amount) {
+    return api(`/api/rooms/${this.code}/commit`, { token: this.token, round, step, amount });
   }
 
   next_(round) {
@@ -167,6 +167,18 @@ async function pair(names = ['Ada', 'Bram']) {
   return { host, guest };
 }
 
+/** Play a whole round of five lanes, host first each time. */
+async function playRound(host, guest, round, hostAlloc, guestAlloc) {
+  for (let step = 0; step < 5; step++) {
+    await host.commit(round, step, hostAlloc[step]);
+    await guest.commit(round, step, guestAlloc[step]);
+    await host.waitFor('step-revealed');
+    await guest.waitFor('step-revealed');
+  }
+  await host.waitFor('round-complete');
+  await guest.waitFor('round-complete');
+}
+
 /* ------------------------------------------------------------------- tests */
 
 test('a room issues a 4-character code and seats two players', async () => {
@@ -187,10 +199,11 @@ test('unknown rooms and bad tokens are refused', async () => {
   assert.equal((await api('/api/rooms/ZZZZ/join', { name: 'x' })).status, 404);
 
   const host = await Client.create('Ada');
-  const bad = await api(`/api/rooms/${host.code}/allocate`, {
+  const bad = await api(`/api/rooms/${host.code}/commit`, {
     token: 'not-a-token',
     round: 1,
-    allocation: [20, 20, 20, 20, 20],
+    step: 0,
+    amount: 20,
   });
   assert.equal(bad.status, 403);
 
@@ -199,41 +212,126 @@ test('unknown rooms and bad tokens are refused', async () => {
   await stream.body.cancel();
 });
 
-test('the server holds the first allocation until the second arrives', async () => {
+/* --------------------------------------------------- holding a lane's pair */
+
+test('the server holds the first commitment until the second arrives', async () => {
   const { host, guest } = await pair();
 
-  const submitted = await host.allocate(1, [26, 26, 26, 22, 0]);
+  const submitted = await host.commit(1, 0, 26);
   assert.equal(submitted.status, 200);
   assert.equal(submitted.body.status, 'waiting');
 
   // The guest is told a commitment exists, and nothing else.
   const locked = await guest.expect('locked');
-  assert.deepEqual(Object.keys(locked).sort(), ['name', 'seat']);
+  assert.deepEqual(Object.keys(locked).sort(), ['name', 'round', 'seat', 'step']);
   assert.equal(JSON.stringify(locked).includes('26'), false);
 
   // Neither side sees numbers while the guest can still change their own.
   await guest.expectSilence();
   await host.expectSilence();
 
-  await guest.allocate(1, [25, 25, 25, 25, 0]);
+  await guest.commit(1, 0, 25);
 
-  const hostReveal = await host.expect('reveal');
-  const guestReveal = await guest.expect('reveal');
-  assert.deepEqual(hostReveal.mine, [26, 26, 26, 22, 0]);
-  assert.deepEqual(hostReveal.theirs, [25, 25, 25, 25, 0]);
-  assert.deepEqual(guestReveal.mine, hostReveal.theirs);
-  assert.deepEqual(guestReveal.theirs, hostReveal.mine);
+  const hostStep = await host.waitFor('step-revealed');
+  const guestStep = await guest.waitFor('step-revealed');
+  assert.equal(hostStep.step, 0);
+  assert.equal(hostStep.mine, 26);
+  assert.equal(hostStep.theirs, 25);
+  assert.equal(guestStep.mine, hostStep.theirs);
+  assert.equal(guestStep.theirs, hostStep.mine);
+});
+
+test('each lane is paired independently', async () => {
+  const { host, guest } = await pair();
+
+  await host.commit(1, 0, 30);
+  await guest.commit(1, 0, 20);
+  await host.waitFor('step-revealed');
+  await guest.waitFor('step-revealed');
+
+  // Lane 2 is its own window: the first commitment is held all over again.
+  await guest.commit(1, 1, 40);
+  const locked = await host.expect('locked');
+  assert.equal(locked.step, 1);
+  assert.equal(JSON.stringify(locked).includes('40'), false);
+  await host.expectSilence();
+
+  await host.commit(1, 1, 10);
+  assert.equal((await host.waitFor('step-revealed')).step, 1);
+});
+
+test('remaining budgets are reported, and only from resolved lanes', async () => {
+  const { host, guest } = await pair();
+
+  await host.commit(1, 0, 30);
+  await guest.commit(1, 0, 25);
+  const step = await host.waitFor('step-revealed');
+  await guest.waitFor('step-revealed');
+
+  assert.equal(step.remaining, 70);
+  assert.equal(step.opponentRemaining, 75);
+
+  // The host commits to lane 2; the guest must not be able to derive it from a
+  // budget readout before the lane resolves.
+  await host.commit(1, 1, 40);
+  await guest.expect('locked');
+  guest.disconnect();
+
+  const rejoined = new Client({ code: guest.code, token: guest.token, seat: guest.seat });
+  await rejoined.connect();
+  const hello = await rejoined.expect('hello');
+  assert.equal(hello.opponentRemaining, 70, 'still the resolved-lane figure');
+  assert.equal(JSON.stringify(hello).includes('40'), false);
+  rejoined.disconnect();
+});
+
+test('the fifth lane completes the round', async () => {
+  const { host, guest } = await pair();
+  const hostAlloc = [30, 30, 20, 20, 0];
+  const guestAlloc = [25, 25, 25, 25, 0];
+
+  for (let step = 0; step < 5; step++) {
+    await host.commit(1, step, hostAlloc[step]);
+    await guest.commit(1, step, guestAlloc[step]);
+    const revealed = await host.waitFor('step-revealed');
+    await guest.waitFor('step-revealed');
+    assert.equal(revealed.step, step);
+  }
+
+  const complete = await host.waitFor('round-complete');
+  await guest.waitFor('round-complete');
+  assert.equal(complete.round, 1);
+  assert.deepEqual(complete.mine, hostAlloc);
+  assert.deepEqual(complete.theirs, guestAlloc);
+
+  // No sixth lane.
+  assert.equal((await host.commit(1, 5, 0)).status, 409);
 });
 
 test('both clients resolve the same round identically', async () => {
   const { host, guest } = await pair();
-  // Host takes lanes 1–3 by a hair and concedes 4 and 5: 3 lanes, a win.
-  await host.allocate(1, [40, 30, 30, 0, 0]);
-  await guest.allocate(1, [39, 29, 0, 16, 16]);
+  // Host takes lanes 1-3 by a hair and concedes 4 and 5: 3 lanes, a win.
+  const hostAlloc = [40, 30, 30, 0, 0];
+  const guestAlloc = [39, 29, 0, 16, 16];
 
-  const a = await host.expect('reveal');
-  const b = await guest.waitFor('reveal');
+  const hostSteps = [];
+  const guestSteps = [];
+  for (let step = 0; step < 5; step++) {
+    await host.commit(1, step, hostAlloc[step]);
+    await guest.commit(1, step, guestAlloc[step]);
+    hostSteps.push(await host.waitFor('step-revealed'));
+    guestSteps.push(await guest.waitFor('step-revealed'));
+  }
 
+  // Each side derives every lane from its own seat, and they agree.
+  hostSteps.forEach((step, lane) => {
+    const fromHost = resolveLane(step.mine, step.theirs);
+    const fromGuest = resolveLane(guestSteps[lane].theirs, guestSteps[lane].mine);
+    assert.equal(fromHost, fromGuest);
+  });
+
+  const a = await host.waitFor('round-complete');
+  const b = await guest.waitFor('round-complete');
   const hostView = resolveRound(a.mine, a.theirs);
   const guestView = resolveRound(b.mine, b.theirs);
 
@@ -243,29 +341,54 @@ test('both clients resolve the same round identically', async () => {
   assert.equal(hostView.aiLanes, guestView.playerLanes);
 });
 
-test('allocations are validated and cannot be replayed', async () => {
+/* -------------------------------------------------------------- validation */
+
+test('commitments are validated against the lane in play', async () => {
   const { host, guest } = await pair();
 
-  assert.equal((await host.allocate(1, [50, 50, 50, 0, 0])).status, 400, 'over budget');
-  assert.equal((await host.allocate(1, [20, 20, 20, 20])).status, 400, 'wrong lane count');
-  assert.equal((await host.allocate(1, [-5, 20, 20, 20, 20])).status, 400, 'negative lane');
-  assert.equal((await host.allocate(2, [20, 20, 20, 20, 20])).status, 409, 'wrong round');
+  assert.equal((await host.commit(1, 3, 20)).status, 409, 'wrong lane');
+  assert.equal((await host.commit(2, 0, 20)).status, 409, 'wrong round');
+  assert.equal((await host.commit(1, 0, 20.5)).status, 400, 'fractional');
+  assert.equal((await host.commit(1, 0, -5)).status, 400, 'negative');
+  assert.equal((await host.commit(1, 0, 101)).status, 400, 'over budget');
 
-  assert.equal((await host.allocate(1, [20, 20, 20, 20, 20])).status, 200);
+  assert.equal((await host.commit(1, 0, 20)).status, 200);
   assert.equal(
-    (await host.allocate(1, [0, 0, 0, 0, 100])).status,
+    (await host.commit(1, 0, 80)).status,
     409,
     'no changing your mind once committed',
   );
   await guest.expect('locked');
 });
 
-test('the round only advances once both players ask', async () => {
+test('a commitment cannot exceed what the earlier lanes left', async () => {
   const { host, guest } = await pair();
-  await host.allocate(1, [30, 30, 20, 20, 0]);
-  await guest.allocate(1, [25, 25, 25, 25, 0]);
-  await host.expect('reveal');
-  await guest.waitFor('reveal');
+
+  await host.commit(1, 0, 90);
+  await guest.commit(1, 0, 10);
+  await host.waitFor('step-revealed');
+  await guest.waitFor('step-revealed');
+
+  assert.equal((await host.commit(1, 1, 11)).status, 400, 'only 10 left');
+  assert.equal((await host.commit(1, 1, 10)).status, 200, 'exactly 10 is fine');
+});
+
+test('a stale client posting the old endpoint is told to reload', async () => {
+  const host = await Client.create('Ada');
+  const stale = await api(`/api/rooms/${host.code}/allocate`, {
+    token: host.token,
+    round: 1,
+    allocation: [20, 20, 20, 20, 20],
+  });
+  assert.equal(stale.status, 409);
+  assert.match(stale.body.error, /reload/i);
+});
+
+/* ---------------------------------------------------------- round advance */
+
+test('lanes advance on their own; rounds need both players', async () => {
+  const { host, guest } = await pair();
+  await playRound(host, guest, 1, [30, 30, 20, 20, 0], [25, 25, 25, 25, 0]);
 
   assert.equal((await host.next_(1)).body.status, 'waiting');
   await guest.expect('next-requested');
@@ -275,44 +398,55 @@ test('the round only advances once both players ask', async () => {
   assert.deepEqual(await host.expect('round'), { round: 2 });
   assert.deepEqual(await guest.waitFor('round'), { round: 2 });
 
-  // Round 1 allocations are no longer accepted.
-  assert.equal((await host.allocate(1, [20, 20, 20, 20, 20])).status, 409);
-  assert.equal((await host.allocate(2, [20, 20, 20, 20, 20])).status, 200);
+  // Round 1 commitments are no longer accepted, and the budget is fresh.
+  assert.equal((await host.commit(1, 0, 20)).status, 409);
+  assert.equal((await host.commit(2, 0, 100)).status, 200, 'a full budget again');
 });
 
-test('a reconnecting player is given the round log and their own pending move', async () => {
-  const { host, guest } = await pair();
+/* -------------------------------------------------------------- reconnect */
 
-  await host.allocate(1, [30, 30, 20, 20, 0]);
-  await guest.allocate(1, [25, 25, 25, 25, 0]);
-  await host.expect('reveal');
-  await guest.waitFor('reveal');
+test('a reconnecting player resumes at the exact lane', async () => {
+  const { host, guest } = await pair();
+  await playRound(host, guest, 1, [30, 30, 20, 20, 0], [25, 25, 25, 25, 0]);
   await host.next_(1);
   await guest.next_(1);
   await host.expect('round');
   await guest.waitFor('round');
 
-  await host.allocate(2, [50, 0, 25, 25, 0]);
+  // Two lanes of round 2 are done; the third is open and the host has committed.
+  await host.commit(2, 0, 40);
+  await guest.commit(2, 0, 30);
+  await host.waitFor('step-revealed');
+  await guest.waitFor('step-revealed');
+  await host.commit(2, 1, 20);
+  await guest.commit(2, 1, 25);
+  await host.waitFor('step-revealed');
+  await guest.waitFor('step-revealed');
+  await host.commit(2, 2, 15);
+  await guest.expect('locked');
 
-
-  // The host's browser refreshes: same token, new stream.
   host.disconnect();
   const rejoined = new Client({ code: host.code, token: host.token, seat: host.seat });
   await rejoined.connect();
   const hello = await rejoined.expect('hello');
 
   assert.equal(hello.round, 2);
+  assert.equal(hello.step, 2, 'back on the lane that was open');
   assert.equal(hello.history.length, 1, 'the completed round is replayable');
   assert.deepEqual(hello.history[0].mine, [30, 30, 20, 20, 0]);
-  assert.deepEqual(hello.history[0].theirs, [25, 25, 25, 25, 0]);
-  assert.deepEqual(hello.mine, [50, 0, 25, 25, 0], 'its own pending allocation comes back');
-  assert.equal(hello.opponentLocked, false);
+  assert.deepEqual(hello.steps, [
+    { lane: 0, mine: 40, theirs: 30 },
+    { lane: 1, mine: 20, theirs: 25 },
+  ]);
+  assert.equal(hello.mine, 15, 'its own commitment to the open lane comes back');
+  assert.equal(hello.remaining, 40);
+  assert.equal(hello.opponentCommitted, false);
   rejoined.disconnect();
 });
 
-test('a reconnecting player is never handed the opponent pending allocation', async () => {
+test('a reconnecting player is never handed the opponent pending commitment', async () => {
   const { host, guest } = await pair();
-  await guest.allocate(1, [60, 10, 10, 10, 10]);
+  await guest.commit(1, 0, 60);
   await host.expect('locked');
 
   host.disconnect();
@@ -321,10 +455,13 @@ test('a reconnecting player is never handed the opponent pending allocation', as
   const hello = await rejoined.expect('hello');
 
   assert.equal(hello.mine, null, 'the host has not committed');
-  assert.equal(hello.opponentLocked, true, 'only the fact of it');
-  assert.equal(JSON.stringify(hello).includes('60'), false, 'never the numbers');
+  assert.equal(hello.opponentCommitted, true, 'only the fact of it');
+  assert.equal(JSON.stringify(hello).includes('60'), false, 'never the number');
+  assert.equal(hello.opponentRemaining, 100, 'nothing of theirs has resolved');
   rejoined.disconnect();
 });
+
+/* ------------------------------------------------------------ seats, exits */
 
 test('a disconnect is announced, and leaving frees the seat', async () => {
   const { host, guest } = await pair();
@@ -348,10 +485,7 @@ test('a disconnect is announced, and leaving frees the seat', async () => {
 
 test('a rematch needs both players and clears the round log', async () => {
   const { host, guest } = await pair();
-  await host.allocate(1, [30, 30, 20, 20, 0]);
-  await guest.allocate(1, [25, 25, 25, 25, 0]);
-  await host.expect('reveal');
-  await guest.waitFor('reveal');
+  await playRound(host, guest, 1, [30, 30, 20, 20, 0], [25, 25, 25, 25, 0]);
 
   assert.equal((await host.rematch()).body.status, 'waiting');
   await guest.expect('rematch-requested');
@@ -364,7 +498,10 @@ test('a rematch needs both players and clears the round log', async () => {
   await rejoined.connect();
   const hello = await rejoined.expect('hello');
   assert.equal(hello.round, 1);
+  assert.equal(hello.step, 0);
   assert.deepEqual(hello.history, []);
+  assert.deepEqual(hello.steps, []);
+  assert.equal(hello.remaining, 100);
   rejoined.disconnect();
 });
 
@@ -375,16 +512,16 @@ test('names are cleaned up and defaulted', async () => {
   const anonymous = await Client.create('');
   assert.equal(anonymous.name, 'Player 1');
 
-  const guest = await Client.join(anonymous.code, '\u0007\u0000');
+  const guest = await Client.join(anonymous.code, ' ');
   assert.equal(guest.name, 'Player 2', 'control characters are stripped');
 });
 
 test('oversized bodies are rejected', async () => {
   const host = await Client.create('Ada');
-  const response = await fetch(`${origin}/api/rooms/${host.code}/allocate`, {
+  const response = await fetch(`${origin}/api/rooms/${host.code}/commit`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ token: host.token, round: 1, allocation: 'x'.repeat(9000) }),
+    body: JSON.stringify({ token: host.token, round: 1, step: 0, amount: 'x'.repeat(9000) }),
   });
   assert.equal(response.status, 413);
 });

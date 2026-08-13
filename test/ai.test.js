@@ -1,252 +1,432 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BASE_WEIGHT, Opponent, TIERS, trimToBudget } from '../src/ai.js';
-import { SHAPE_NAMES, SHAPES, MODELLING_SHAPE_NAME } from '../src/shapes.js';
-import { BUDGET, LANE_COUNT, committed, isValidAllocation } from '../src/rules.js';
+import { Opponent, TIERS, lanesTaken } from '../src/ai.js';
+import {
+  BUDGET,
+  LANE_COUNT,
+  committed,
+  emptyCommitments,
+  isValidCommitment,
+  remainingBudget,
+  resolveLane,
+} from '../src/rules.js';
 import { createRng } from '../src/rng.js';
 
-const SAMPLE_SIZE = 400;
+/**
+ * Play one round against a scripted player, asking the opponent for each lane
+ * in turn. Returns both sides' commitments.
+ */
+function playRound(opponent, playerAlloc, { rounds = [] } = {}) {
+  const playerRevealed = emptyCommitments();
+  const opponentRevealed = emptyCommitments();
 
-function sample(difficulty, { history = [], size = SAMPLE_SIZE, seed = 7 } = {}) {
-  const opponent = new Opponent({ difficulty, rng: createRng(seed) });
-  return Array.from({ length: size }, () => opponent.chooseAllocation(history));
+  for (let lane = 0; lane < LANE_COUNT; lane++) {
+    const remaining = remainingBudget(opponentRevealed);
+    const amount = opponent.chooseLane({
+      lane,
+      remaining,
+      playerRevealed: playerRevealed.slice(),
+      opponentRevealed: opponentRevealed.slice(),
+      rounds,
+    });
+
+    assert.ok(
+      isValidCommitment(amount, remaining),
+      `lane ${lane}: ${amount} is not legal with ${remaining} left`,
+    );
+
+    opponentRevealed[lane] = amount;
+    playerRevealed[lane] = playerAlloc[lane];
+  }
+
+  return { ai: opponentRevealed, player: playerRevealed };
 }
+
+const flat = (value) => new Array(LANE_COUNT).fill(value);
+
+function historyOf(playerAlloc, count) {
+  return Array.from({ length: count }, () => ({ playerAlloc: playerAlloc.slice() }));
+}
+
+/* ------------------------------------------------------------- legality */
 
 for (const difficulty of Object.keys(TIERS)) {
-  test(`${difficulty}: allocations are legal`, () => {
-    for (const { allocation } of sample(difficulty)) {
-      assert.ok(
-        isValidAllocation(allocation),
-        `illegal allocation: ${JSON.stringify(allocation)}`,
-      );
+  test(`${difficulty}: never commits more than it has left`, () => {
+    const opponent = new Opponent({ difficulty, rng: createRng(7) });
+    for (let round = 0; round < 200; round++) {
+      // playRound asserts legality at every lane.
+      const { ai } = playRound(opponent, flat(20));
+      assert.ok(committed(ai) <= BUDGET, `overspent: ${ai}`);
     }
   });
 
-  test(`${difficulty}: allocations stay legal with player history present`, () => {
-    const history = [
-      [30, 30, 20, 20, 0],
-      [40, 40, 20, 0, 0],
-      [60, 10, 10, 10, 10],
-      [20, 20, 20, 20, 20],
-    ];
-    for (const { allocation } of sample(difficulty, { history })) {
-      assert.ok(
-        isValidAllocation(allocation),
-        `illegal allocation: ${JSON.stringify(allocation)}`,
-      );
+  test(`${difficulty}: commits at every lane even against a player who spends everything early`, () => {
+    const opponent = new Opponent({ difficulty, rng: createRng(11) });
+    for (let round = 0; round < 100; round++) {
+      const { ai } = playRound(opponent, [100, 0, 0, 0, 0]);
+      assert.equal(ai.length, LANE_COUNT);
+      for (const amount of ai) {
+        assert.ok(Number.isInteger(amount) && amount >= 0, `bad commitment ${amount}`);
+      }
     }
   });
 
-  test(`${difficulty}: every shape in the pool appears over 200 samples`, () => {
-    const seen = new Set(
-      sample(difficulty, { size: 200 }).map((choice) => choice.shapeName),
-    );
-    for (const name of SHAPE_NAMES) {
-      assert.ok(seen.has(name), `shape never sampled: ${name}`);
+  test(`${difficulty}: commits 0 rather than stalling when the budget is gone`, () => {
+    const opponent = new Opponent({ difficulty, rng: createRng(3) });
+    const spent = [100, null, null, null, null];
+    const amount = opponent.chooseLane({
+      lane: 1,
+      remaining: 0,
+      playerRevealed: [50, null, null, null, null],
+      opponentRevealed: spent,
+      rounds: [],
+    });
+    assert.equal(amount, 0);
+  });
+
+  test(`${difficulty}: leaves something for the lanes it still has to contest`, () => {
+    const opponent = new Opponent({ difficulty, rng: createRng(5) });
+    for (let round = 0; round < 100; round++) {
+      const { ai } = playRound(opponent, flat(20));
+      // Never dumps the entire budget on lane 1 and arrives at lane 2 empty
+      // while the round is still winnable.
+      assert.ok(ai[0] < BUDGET, `spent everything on the first lane: ${ai}`);
     }
   });
 }
 
-test('casual leaves reserve and overcommits a lane', () => {
-  const samples = sample('casual', { size: 200 });
-  for (const { allocation } of samples) {
-    assert.ok(committed(allocation) < BUDGET, 'casual should waste points');
-  }
-  const peaks = samples.map(({ allocation }) => Math.max(...allocation));
-  const anyOvercommit = peaks.some((peak) => peak >= 45);
-  assert.ok(anyOvercommit, 'expected at least one grossly overcommitted lane');
-});
+/* ------------------------------------------------- the fairness constraint */
 
-test('casual never models and never adapts', () => {
-  const history = [
-    [20, 20, 20, 20, 20],
-    [20, 20, 20, 20, 20],
-    [20, 20, 20, 20, 20],
-    [20, 20, 20, 20, 20],
-  ];
-  const opponent = new Opponent({ difficulty: 'casual', rng: createRng(3) });
-  for (let i = 0; i < 200; i++) {
-    const { shapeName } = opponent.chooseAllocation(history);
-    assert.notEqual(shapeName, MODELLING_SHAPE_NAME);
-    opponent.recordResult(shapeName, 'ai');
-  }
-  const weights = [...opponent.shapeWeights().values()];
-  assert.ok(weights.every((w) => w === BASE_WEIGHT), 'casual weights must stay flat');
-});
+test('chooseLane is never handed the player commitment for the lane in play', () => {
+  const seen = [];
+  const real = new Opponent({ difficulty: 'ruthless', rng: createRng(1) });
+  const spy = {
+    chooseLane(view) {
+      seen.push(view);
+      return real.chooseLane(view);
+    },
+  };
 
-test('the modelling move waits for at least 3 rounds of history', () => {
-  for (const historyLength of [0, 1, 2]) {
-    const history = Array.from({ length: historyLength }, () => [20, 20, 20, 20, 20]);
-    const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(11) });
-    for (let i = 0; i < 300; i++) {
-      const { shapeName } = opponent.chooseAllocation(history);
-      assert.notEqual(shapeName, MODELLING_SHAPE_NAME);
+  const playerAlloc = [37, 41, 13, 5, 4];
+  playRound(spy, playerAlloc);
+
+  assert.equal(seen.length, LANE_COUNT);
+  seen.forEach((view, lane) => {
+    // Structural: the current lane is absent from what it was given, not
+    // present and politely ignored.
+    assert.equal(
+      view.playerRevealed[lane],
+      null,
+      `lane ${lane}: the player's current commitment was handed to the opponent`,
+    );
+    for (let ahead = lane; ahead < LANE_COUNT; ahead++) {
+      assert.equal(view.playerRevealed[ahead], null, `lane ${ahead} leaked at lane ${lane}`);
     }
-  }
+    // And no other field smuggles it in.
+    const flattened = JSON.stringify({ ...view, playerRevealed: null, rounds: null });
+    assert.ok(
+      !flattened.includes(String(playerAlloc[lane])) || playerAlloc[lane] < 10,
+      `lane ${lane}: current commitment ${playerAlloc[lane]} appears in ${flattened}`,
+    );
+  });
 });
 
-test('the modelling move fires, and commits just above the player mean', () => {
-  const history = [
-    [30, 25, 20, 15, 10],
-    [30, 25, 20, 15, 10],
-    [30, 25, 20, 15, 10],
-  ];
-  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(5) });
-  const modelled = [];
+test('earlier lanes are visible to the opponent', () => {
+  const seen = [];
+  const real = new Opponent({ difficulty: 'ruthless', rng: createRng(1) });
+  const spy = {
+    chooseLane(view) {
+      seen.push(view);
+      return real.chooseLane(view);
+    },
+  };
+  playRound(spy, [37, 41, 13, 5, 4]);
+
+  assert.deepEqual(seen[3].playerRevealed.slice(0, 3), [37, 41, 13]);
+});
+
+/* ---------------------------------------------------------- round shape */
+
+test('an opponent that has already lost the round stops spending', () => {
+  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(9) });
+  // Player took lanes 1-3; the round is gone whatever happens next.
+  const amount = opponent.chooseLane({
+    lane: 3,
+    remaining: 60,
+    playerRevealed: [20, 20, 20, null, null],
+    opponentRevealed: [10, 10, 10, null, null],
+    rounds: [],
+  });
+  assert.equal(amount, 0, 'a decided round is not worth points');
+});
+
+test('an opponent that has already won the round stops spending', () => {
+  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(9) });
+  const amount = opponent.chooseLane({
+    lane: 3,
+    remaining: 60,
+    playerRevealed: [10, 10, 10, null, null],
+    opponentRevealed: [20, 20, 20, null, null],
+    rounds: [],
+  });
+  assert.equal(amount, 0);
+});
+
+test('an opponent that must take every remaining lane contests all of them', () => {
+  const opponent = new Opponent({ difficulty: 'standard', rng: createRng(4) });
+  let contested = 0;
+  const trials = 200;
+
+  for (let i = 0; i < trials; i++) {
+    // Lost lanes 1 and 2: it must now take 3, 4 and 5.
+    const amount = opponent.chooseLane({
+      lane: 2,
+      remaining: 70,
+      playerRevealed: [20, 20, null, null, null],
+      opponentRevealed: [10, 10, null, null, null],
+      rounds: [],
+    });
+    if (amount > 0) contested++;
+    assert.ok(amount <= 68, 'must leave a point for each of the last two lanes');
+  }
+  assert.equal(contested, trials, 'a must-win lane is never conceded');
+});
+
+test('lanesTaken counts only lanes already resolved', () => {
+  const taken = lanesTaken([30, 10, 25, null, null], [20, 40, 25, null, null], 3);
+  assert.deepEqual(taken, { player: 1, ai: 1 });
+  assert.deepEqual(lanesTaken([30, 10, null, null, null], [20, 40, null, null, null], 0), {
+    player: 0,
+    ai: 0,
+  });
+});
+
+/* ----------------------------------------------------------------- tiers */
+
+test('casual wastes points: it does not spend its whole budget', () => {
+  const opponent = new Opponent({ difficulty: 'casual', rng: createRng(21) });
+  let wasteful = 0;
+  const trials = 200;
+  for (let i = 0; i < trials; i++) {
+    const { ai } = playRound(opponent, flat(18));
+    if (committed(ai) < BUDGET) wasteful++;
+  }
+  assert.ok(wasteful / trials > 0.8, `casual held everything back only ${wasteful}/${trials} rounds`);
+});
+
+test('casual never plays the read', () => {
+  const rounds = historyOf([30, 25, 20, 15, 10], 6);
+  const opponent = new Opponent({ difficulty: 'casual', rng: createRng(13) });
+
+  // With prediction off, casual cannot be systematically landing one point
+  // above the player's mean on lane 0.
+  let onTheNose = 0;
   for (let i = 0; i < 300; i++) {
-    const choice = opponent.chooseAllocation(history);
-    if (choice.shapeName === MODELLING_SHAPE_NAME) modelled.push(choice.allocation);
+    const amount = opponent.chooseLane({
+      lane: 0,
+      remaining: BUDGET,
+      playerRevealed: emptyCommitments(),
+      opponentRevealed: emptyCommitments(),
+      rounds,
+    });
+    if (amount === 31) onTheNose++;
   }
-  assert.ok(modelled.length > 0, 'modelling move never fired');
-
-  const means = [30, 25, 20, 15, 10];
-  for (const allocation of modelled) {
-    assert.ok(isValidAllocation(allocation));
-    const beats = allocation.filter((lane, i) => lane > means[i]).length;
-    assert.ok(beats >= 3, `expected 3 lanes above the mean: ${allocation}`);
-    // Exactly one lane holds the leftover dump; the fifth is empty.
-    assert.equal(allocation.filter((lane) => lane === 0).length, 1);
-  }
+  assert.ok(onTheNose / 300 < 0.1, 'casual should not be reading the player');
 });
 
-test('the modelling move fires on roughly the advertised share of rounds', () => {
-  const history = Array.from({ length: 4 }, () => [20, 20, 20, 20, 20]);
-  for (const [difficulty, expected] of [
-    ['standard', 1 / 5],
-    ['ruthless', 1 / 3],
-  ]) {
-    const opponent = new Opponent({ difficulty, rng: createRng(23) });
-    let fired = 0;
+test('the read fires more often on ruthless than on standard', () => {
+  const rounds = historyOf([30, 25, 20, 15, 10], 8);
+  const rateFor = (difficulty) => {
+    const opponent = new Opponent({ difficulty, rng: createRng(31) });
+    let hits = 0;
     const trials = 3000;
     for (let i = 0; i < trials; i++) {
-      if (opponent.chooseAllocation(history).shapeName === MODELLING_SHAPE_NAME) fired++;
+      const amount = opponent.chooseLane({
+        lane: 0,
+        remaining: BUDGET,
+        playerRevealed: emptyCommitments(),
+        opponentRevealed: emptyCommitments(),
+        rounds,
+      });
+      if (amount === 31) hits++;
     }
-    const rate = fired / trials;
-    assert.ok(
-      Math.abs(rate - expected) < 0.05,
-      `${difficulty} modelling rate ${rate.toFixed(3)}, expected ~${expected}`,
+    return hits / trials;
+  };
+
+  const standard = rateFor('standard');
+  const ruthless = rateFor('ruthless');
+  assert.ok(standard > 0, 'standard should sometimes play the read');
+  assert.ok(ruthless > standard, `ruthless ${ruthless} should exceed standard ${standard}`);
+});
+
+test('the read waits for enough history', () => {
+  for (const roundCount of [0, 1, 2]) {
+    const rounds = historyOf([30, 25, 20, 15, 10], roundCount);
+    const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(17) });
+    let onTheNose = 0;
+    for (let i = 0; i < 300; i++) {
+      const amount = opponent.chooseLane({
+        lane: 0,
+        remaining: BUDGET,
+        playerRevealed: emptyCommitments(),
+        opponentRevealed: emptyCommitments(),
+        rounds,
+      });
+      if (amount === 31) onTheNose++;
+    }
+    assert.ok(onTheNose / 300 < 0.1, `read fired with only ${roundCount} rounds of history`);
+  }
+});
+
+test('the read commits one point above the player mean for the lane', () => {
+  const rounds = historyOf([40, 15, 15, 15, 15], 6);
+  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(2) });
+
+  const amounts = new Set();
+  for (let i = 0; i < 400; i++) {
+    amounts.add(
+      opponent.chooseLane({
+        lane: 0,
+        remaining: BUDGET,
+        playerRevealed: emptyCommitments(),
+        opponentRevealed: emptyCommitments(),
+        rounds,
+      }),
     );
   }
+  assert.ok(amounts.has(41), 'expected the read at mean+1 somewhere in the sample');
 });
 
-test('modelling falls back to the pool when the player is too expensive to undercut', () => {
-  // Every lane averages 33, so three lanes at 34 costs 102 — over budget, and
-  // the cheapest-three fallback is equally unaffordable. A legal history can
-  // never reach this state; the guard exists so a bad history cannot produce
-  // an over-budget allocation.
-  const history = Array.from({ length: 3 }, () => [33, 33, 33, 33, 33]);
+test('the read is capped by what the player can still afford', () => {
+  // Historically 40 on lane 3, but this round they have only 12 left, so
+  // 13 takes the lane and anything above it is wasted.
+  const rounds = historyOf([15, 15, 15, 40, 15], 6);
   const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(2) });
-  for (let i = 0; i < 300; i++) {
-    const { allocation, shapeName } = opponent.chooseAllocation(history);
-    assert.notEqual(shapeName, MODELLING_SHAPE_NAME);
-    assert.ok(isValidAllocation(allocation));
+
+  const amounts = new Set();
+  for (let i = 0; i < 600; i++) {
+    amounts.add(
+      opponent.chooseLane({
+        lane: 3,
+        remaining: 80,
+        // Player has spent 88 across the first three lanes: 12 left.
+        playerRevealed: [30, 30, 28, null, null],
+        // Opponent took two of the first three, so lane 3 is not must-win.
+        opponentRevealed: [31, 31, 10, null, null],
+        rounds,
+      }),
+    );
   }
+  assert.ok(amounts.has(13), 'expected the read capped at the player remaining budget + 1');
+  assert.ok(!amounts.has(41), 'the uncapped mean should never be used');
 });
 
-test('winning raises a shape weight, losing lowers it', () => {
-  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(1) });
-  const [winner, loser] = SHAPE_NAMES;
-  opponent.recordResult(winner, 'ai');
-  opponent.recordResult(loser, 'player');
+test('standard forgets rounds older than its window', () => {
+  const opponent = new Opponent({ difficulty: 'standard', rng: createRng(19) });
+  // Five recent rounds at 10, preceded by old rounds at 60. Standard sees only
+  // the recent five, so its read should land near 11, never near 61.
+  const rounds = [...historyOf([60, 60, 60, 60, 60], 6), ...historyOf([10, 10, 10, 10, 10], 5)];
 
-  const weights = opponent.shapeWeights();
-  assert.ok(weights.get(winner) > BASE_WEIGHT);
-  assert.ok(weights.get(loser) < BASE_WEIGHT);
-});
-
-test('weights are floored and normalised', () => {
-  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(1) });
-  const [doomed] = SHAPE_NAMES;
-  for (let i = 0; i < 100; i++) opponent.recordResult(doomed, 'player');
-
-  const weights = opponent.shapeWeights();
-  const floor = BASE_WEIGHT * 0.15;
-  assert.ok(
-    weights.get(doomed) >= floor * 0.5,
-    'a punished shape must never fall out of the pool',
-  );
-  for (const weight of weights.values()) assert.ok(weight > 0);
-
-  const total = [...weights.values()].reduce((sum, w) => sum + w, 0);
-  assert.ok(
-    Math.abs(total - BASE_WEIGHT * SHAPES.length) < 1e-9,
-    `weights must renormalise to a constant total, got ${total}`,
-  );
-});
-
-test('standard forgets results older than 5 rounds', () => {
-  const opponent = new Opponent({ difficulty: 'standard', rng: createRng(1) });
-  const [tracked] = SHAPE_NAMES;
-  opponent.recordResult(tracked, 'ai');
-  for (let i = 0; i < 5; i++) opponent.recordResult(SHAPE_NAMES[1], 'draw');
-
-  const weights = opponent.shapeWeights();
-  assert.ok(
-    Math.abs(weights.get(tracked) - BASE_WEIGHT) < 1e-9,
-    'the win should have aged out of the 5-round window',
-  );
+  const amounts = new Set();
+  for (let i = 0; i < 600; i++) {
+    amounts.add(
+      opponent.chooseLane({
+        lane: 0,
+        remaining: BUDGET,
+        playerRevealed: emptyCommitments(),
+        opponentRevealed: emptyCommitments(),
+        rounds,
+      }),
+    );
+  }
+  assert.ok(amounts.has(11), 'expected a read based on the recent five rounds');
+  assert.ok(!amounts.has(61), 'standard must not see past its window');
 });
 
 test('ruthless remembers the whole match', () => {
-  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(1) });
-  const [tracked] = SHAPE_NAMES;
-  opponent.recordResult(tracked, 'ai');
-  for (let i = 0; i < 20; i++) opponent.recordResult(SHAPE_NAMES[1], 'draw');
+  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(19) });
+  const rounds = [...historyOf([60, 60, 60, 60, 60], 6), ...historyOf([10, 10, 10, 10, 10], 6)];
 
-  assert.ok(opponent.shapeWeights().get(tracked) > BASE_WEIGHT);
-});
-
-test('draws leave weights unchanged', () => {
-  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(1) });
-  for (const name of SHAPE_NAMES) opponent.recordResult(name, 'draw');
-  for (const weight of opponent.shapeWeights().values()) {
-    assert.ok(Math.abs(weight - BASE_WEIGHT) < 1e-9);
+  const amounts = new Set();
+  for (let i = 0; i < 600; i++) {
+    amounts.add(
+      opponent.chooseLane({
+        lane: 0,
+        remaining: BUDGET,
+        playerRevealed: emptyCommitments(),
+        opponentRevealed: emptyCommitments(),
+        rounds,
+      }),
+    );
   }
+  // Mean over all twelve rounds is 35, not the recent 10.
+  assert.ok(amounts.has(36), 'ruthless should average the whole match');
 });
 
-test('adaptation shifts selection toward shapes that win', () => {
-  const winner = SHAPE_NAMES[0];
-  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(99) });
-  for (let i = 0; i < 12; i++) opponent.recordResult(winner, 'ai');
+/* -------------------------------------------------- variety and repeatability */
 
-  let hits = 0;
-  const trials = 2000;
-  for (let i = 0; i < trials; i++) {
-    if (opponent.chooseAllocation([]).shapeName === winner) hits++;
-  }
-  assert.ok(
-    hits / trials > 1 / SHAPES.length,
-    'a repeatedly winning shape should be picked more often than baseline',
-  );
-});
-
-test('shape instantiation varies: the same shape is never a fixed allocation', () => {
+test('the same position does not force the same commitment', () => {
   const opponent = new Opponent({ difficulty: 'standard', rng: createRng(42) });
-  const variantsByShape = new Map();
-  for (let i = 0; i < 400; i++) {
-    const { allocation, shapeName } = opponent.chooseAllocation([]);
-    if (!variantsByShape.has(shapeName)) variantsByShape.set(shapeName, new Set());
-    variantsByShape.get(shapeName).add(allocation.join(','));
+  const amounts = new Set();
+  for (let i = 0; i < 200; i++) {
+    amounts.add(
+      opponent.chooseLane({
+        lane: 0,
+        remaining: BUDGET,
+        playerRevealed: emptyCommitments(),
+        opponentRevealed: emptyCommitments(),
+        rounds: [],
+      }),
+    );
   }
-  for (const [shapeName, variants] of variantsByShape) {
-    assert.ok(variants.size > 5, `${shapeName} produced only ${variants.size} variants`);
-  }
+  assert.ok(amounts.size > 5, `only ${amounts.size} distinct commitments in an identical position`);
 });
 
-test('allocations are always 5 non-negative integers', () => {
+test('a seed reproduces a run exactly', () => {
+  const run = () => {
+    const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(1234) });
+    const rounds = historyOf([25, 25, 20, 20, 10], 5);
+    return Array.from({ length: 20 }, () => playRound(opponent, [25, 25, 20, 20, 10], { rounds }).ai);
+  };
+  assert.deepEqual(run(), run());
+});
+
+test('different seeds diverge', () => {
+  const run = (seed) => {
+    const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(seed) });
+    return Array.from({ length: 20 }, () => playRound(opponent, flat(20)).ai);
+  };
+  assert.notDeepEqual(run(1), run(2));
+});
+
+test('an unknown difficulty is refused', () => {
+  assert.throws(() => new Opponent({ difficulty: 'impossible' }));
+});
+
+test('every tier plays on the same budget', () => {
+  for (const tier of Object.values(TIERS)) {
+    assert.ok(!('budget' in tier), 'a tier must not carry its own budget');
+  }
   for (const difficulty of Object.keys(TIERS)) {
-    for (const { allocation } of sample(difficulty, { size: 200, seed: 13 })) {
-      assert.equal(allocation.length, LANE_COUNT);
-      for (const lane of allocation) {
-        assert.ok(Number.isInteger(lane) && lane >= 0, `bad lane value ${lane}`);
-      }
+    const opponent = new Opponent({ difficulty, rng: createRng(8) });
+    for (let round = 0; round < 50; round++) {
+      assert.ok(committed(playRound(opponent, flat(20)).ai) <= BUDGET);
     }
   }
 });
 
-test('trimToBudget takes from the largest lanes first', () => {
-  assert.deepEqual(trimToBudget([50, 50, 10, 0, 0], 100), [45, 45, 10, 0, 0]);
-  assert.equal(committed(trimToBudget([60, 60, 60, 60, 60], 100)), 100);
-  assert.deepEqual(trimToBudget([10, 10, 0, 0, 0], 100), [10, 10, 0, 0, 0]);
+/* ------------------------------------------------------ it actually plays */
+
+test('the opponent beats a player who concedes everything', () => {
+  const opponent = new Opponent({ difficulty: 'standard', rng: createRng(77) });
+  let roundsWon = 0;
+  const trials = 100;
+
+  for (let i = 0; i < trials; i++) {
+    const { ai, player } = playRound(opponent, flat(0));
+    const lanes = ai.filter((amount, lane) => resolveLane(player[lane], amount) === 'ai').length;
+    if (lanes >= 3) roundsWon++;
+  }
+  assert.ok(roundsWon / trials > 0.9, `only won ${roundsWon}/${trials} against a player committing nothing`);
 });

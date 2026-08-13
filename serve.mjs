@@ -51,7 +51,6 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
   startRoomReaper();
   server.listen(PORT, () => {
     console.log(`Budget Siege → http://localhost:${PORT}`);
-    console.log(`Shape logging → http://localhost:${PORT}/?debug=1`);
     console.log('Online play  → open the same address on both machines');
     for (const address of localAddresses()) {
       console.log(`               http://${address}:${PORT} (same network)`);

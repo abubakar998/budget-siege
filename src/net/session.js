@@ -2,14 +2,16 @@
  * Client end of a two-player room.
  *
  * Events emitted (see server/rooms.mjs for the other end):
- *   hello    { code, seat, name, round, opponent, history, mine, opponentLocked }
- *   opponent { name, connected, left }
- *   locked   { seat, name }          the opponent committed — never what to
- *   reveal   { round, mine, theirs } both sides committed
- *   round    { round }               both asked to advance
- *   rematch  { round }
- *   closed   { reason }
- *   error    { message }
+ *   hello          { code, seat, name, round, step, opponent, history, steps,
+ *                    mine, opponentCommitted, remaining, opponentRemaining }
+ *   opponent       { name, connected, left }
+ *   locked         { seat, name, round, step }  they committed — never what to
+ *   step-revealed  { round, step, mine, theirs, remaining, opponentRemaining }
+ *   round-complete { round, mine, theirs }      all five lanes resolved
+ *   round          { round }                    both asked to advance
+ *   rematch        { round }
+ *   closed         { reason }
+ *   error          { message }
  */
 
 const STORAGE_KEY = 'budget-siege.session';
@@ -84,7 +86,8 @@ export class OnlineSession {
       'hello',
       'opponent',
       'locked',
-      'reveal',
+      'step-revealed',
+      'round-complete',
       'round',
       'rematch',
       'next-requested',
@@ -116,8 +119,9 @@ export class OnlineSession {
     return this;
   }
 
-  allocate(round, allocation) {
-    return this.#post('allocate', { round, allocation });
+  /** Commit to one lane. The server holds it until the other side commits too. */
+  commit(round, step, amount) {
+    return this.#post('commit', { round, step, amount });
   }
 
   requestNext(round) {

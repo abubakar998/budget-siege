@@ -1,18 +1,31 @@
 /**
- * The lane board: allocation controls and reveal display in one component.
+ * The lane board: one lane accepts input, the rest are closed.
  *
  * The lanes are built once and updated in place. Re-rendering would throw away
- * focus and slider drags mid-interaction, and the allocation screen is where
- * the player spends most of their time. The same five elements are reused at
- * reveal so lanes never move between screens.
+ * focus and slider drags mid-interaction. A lane moves through three states and
+ * never moves position: waiting (closed, nothing to show), active (the only one
+ * taking input), resolved (both commitments and who took it, shown for the rest
+ * of the round).
+ *
+ * Every control clamps against the *remaining* budget at the point of input, so
+ * a lane can never take points the earlier lanes already spent.
  */
-import { BUDGET, LANE_COUNT, committed, emptyAllocation } from '../rules.js';
+import { BUDGET, LANE_COUNT } from '../rules.js';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-export function createBoard({ root, reserveValue, committedValue, onChange, onLockIn }) {
-  let values = emptyAllocation();
-  let locked = false;
+export function createBoard({
+  root,
+  remainingValue,
+  committedValue,
+  opponentRemainingValue,
+  onChange,
+  onCommit,
+}) {
+  let active = 0;
+  let value = 0;
+  let remaining = BUDGET;
+  let accepting = false;
   /** @type {ReturnType<typeof buildLane>[]} */
   const lanes = [];
 
@@ -22,43 +35,43 @@ export function createBoard({ root, reserveValue, committedValue, onChange, onLo
     root.append(lane.element);
   }
 
-  function reserve() {
-    return BUDGET - committed(values);
-  }
-
   /** Clamp at the point of input rather than validating on submit. */
-  function setLane(index, requested, { echo = true } = {}) {
-    const others = committed(values) - values[index];
-    const next = clamp(Math.trunc(requested) || 0, 0, BUDGET - others);
-    values[index] = next;
-    syncLane(index, { echo });
-    syncTotals();
-    onChange?.(values.slice());
+  function setValue(requested, { echo = true } = {}) {
+    const next = clamp(Math.trunc(requested) || 0, 0, remaining);
+    value = next;
+    syncActive({ echo });
+    onChange?.(next);
     return next;
   }
 
-  function syncLane(index, { echo = true } = {}) {
-    const lane = lanes[index];
-    const value = values[index];
+  function syncActive({ echo = true } = {}) {
+    const lane = lanes[active];
+    if (!lane) return;
     lane.slider.value = String(value);
     // Only rewrite the number field when it disagrees, so typing "1" on the way
     // to "15" does not fight the caret.
     if (echo && lane.number.value !== String(value)) lane.number.value = String(value);
     lane.you.textContent = String(value);
-    lane.element.style.setProperty('--fill', `${value}%`);
+    lane.element.style.setProperty('--fill', `${BUDGET ? (value / BUDGET) * 100 : 0}%`);
     lane.element.classList.toggle('is-empty', value === 0);
+    syncTotals();
   }
 
   function syncTotals() {
-    const spent = committed(values);
-    reserveValue.textContent = String(BUDGET - spent);
-    committedValue.textContent = String(spent);
-    reserveValue.parentElement.classList.toggle('is-spent', spent === BUDGET);
+    if (remainingValue) remainingValue.textContent = String(remaining - value);
+    if (committedValue) committedValue.textContent = String(value);
+    remainingValue?.parentElement?.classList.toggle('is-spent', remaining - value === 0);
+  }
+
+  function enable(lane, on) {
+    lane.slider.disabled = !on;
+    lane.number.disabled = !on;
+    for (const button of lane.element.querySelectorAll('.step')) button.disabled = !on;
   }
 
   function buildLane(index) {
     const element = document.createElement('li');
-    element.className = 'lane is-empty';
+    element.className = 'lane is-empty is-waiting';
     element.dataset.lane = String(index);
     const label = `Lane ${index + 1}`;
 
@@ -74,16 +87,16 @@ export function createBoard({ root, reserveValue, committedValue, onChange, onLo
         </div>
         <div class="side side--player">
           <span class="side-label">You</span>
-          <span class="side-value" data-role="you">0</span>
+          <span class="side-value" data-role="you">–</span>
         </div>
       </div>
       <input class="lane-slider" type="range" min="0" max="${BUDGET}" step="1" value="0"
-             aria-label="${label} commitment" />
+             aria-label="${label} commitment" disabled />
       <div class="lane-fine">
-        <button type="button" class="step" data-delta="-1" aria-label="${label} minus one">−</button>
+        <button type="button" class="step" data-delta="-1" aria-label="${label} minus one" disabled>−</button>
         <input class="lane-number" type="number" min="0" max="${BUDGET}" step="1" value="0"
-               inputmode="numeric" aria-label="${label} exact commitment" />
-        <button type="button" class="step" data-delta="1" aria-label="${label} plus one">+</button>
+               inputmode="numeric" aria-label="${label} exact commitment" disabled />
+        <button type="button" class="step" data-delta="1" aria-label="${label} plus one" disabled>+</button>
       </div>
     `;
 
@@ -93,87 +106,150 @@ export function createBoard({ root, reserveValue, committedValue, onChange, onLo
     const ai = element.querySelector('[data-role="ai"]');
     const badge = element.querySelector('.lane-badge');
 
-    slider.addEventListener('input', () => setLane(index, Number(slider.value)));
+    const guard = (run) => {
+      if (!accepting || index !== active) return;
+      run();
+    };
 
-    number.addEventListener('input', () => {
-      if (number.value === '') {
-        // Let the field sit empty while retyping; the model reads it as 0.
-        values[index] = 0;
-        syncLane(index, { echo: false });
-        syncTotals();
-        onChange?.(values.slice());
-        return;
+    slider.addEventListener('input', () => guard(() => setValue(Number(slider.value))));
+
+    number.addEventListener('input', () =>
+      guard(() => {
+        if (number.value === '') {
+          // Let the field sit empty while retyping; the model reads it as 0.
+          value = 0;
+          syncActive({ echo: false });
+          onChange?.(0);
+          return;
+        }
+        const requested = Number(number.value);
+        const applied = setValue(requested, { echo: false });
+        if (applied !== requested) number.value = String(applied);
+      }),
+    );
+
+    number.addEventListener('blur', () => guard(() => syncActive()));
+
+    number.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        guard(() => onCommit?.());
       }
-      const requested = Number(number.value);
-      const applied = setLane(index, requested, { echo: false });
-      if (applied !== requested) number.value = String(applied);
     });
 
-    number.addEventListener('blur', () => syncLane(index));
-
     for (const button of element.querySelectorAll('.step')) {
-      button.addEventListener('click', () => {
-        setLane(index, values[index] + Number(button.dataset.delta));
-      });
+      button.addEventListener('click', () =>
+        guard(() => setValue(value + Number(button.dataset.delta))),
+      );
     }
 
     return { element, slider, number, you, ai, badge };
   }
 
   return {
-    get values() {
-      return values.slice();
-    },
-    get reserve() {
-      return reserve();
+    /** What the player currently has on the active lane. */
+    get value() {
+      return value;
     },
 
-    clear() {
-      values = emptyAllocation();
-      for (let index = 0; index < LANE_COUNT; index++) syncLane(index);
-      syncTotals();
-      onChange?.(values.slice());
+    get activeLane() {
+      return active;
     },
 
-    /** Wipe the previous round's reveal state and hand the controls back. */
-    startAllocating() {
-      locked = false;
+    get remaining() {
+      return remaining;
+    },
+
+    /** Wipe every lane back to waiting. Called at the start of a round. */
+    startRound() {
+      accepting = false;
+      value = 0;
+      remaining = BUDGET;
       for (const lane of lanes) {
-        lane.element.classList.remove('won', 'lost', 'tied', 'is-revealed');
+        lane.element.classList.remove(
+          'won',
+          'lost',
+          'tied',
+          'is-revealed',
+          'is-active',
+          'is-committed',
+        );
+        lane.element.classList.add('is-waiting', 'is-empty');
         lane.ai.textContent = '–';
+        lane.you.textContent = '–';
         lane.badge.textContent = '';
-        lane.slider.disabled = false;
-        lane.number.disabled = false;
-        for (const button of lane.element.querySelectorAll('.step')) button.disabled = false;
+        lane.number.value = '0';
+        lane.slider.value = '0';
+        lane.element.style.removeProperty('--fill');
+        enable(lane, false);
       }
-      this.clear();
     },
 
-    /** Freeze the controls for the reveal. */
-    lock() {
-      locked = true;
-      for (const lane of lanes) {
-        lane.slider.disabled = true;
-        lane.number.disabled = true;
-        for (const button of lane.element.querySelectorAll('.step')) button.disabled = true;
-      }
+    /**
+     * Open one lane for input. Everything the player can spend here is bounded
+     * by what the earlier lanes left, so the slider's range shrinks with it.
+     */
+    openLane(index, remainingBudget) {
+      active = index;
+      remaining = remainingBudget;
+      value = 0;
+      accepting = true;
+
+      lanes.forEach((lane, i) => {
+        lane.element.classList.toggle('is-active', i === index);
+        if (i === index) {
+          lane.element.classList.remove('is-waiting', 'is-committed');
+          lane.element.classList.add('is-empty');
+          lane.slider.max = String(remainingBudget);
+          lane.number.max = String(remainingBudget);
+          lane.slider.value = '0';
+          lane.number.value = '0';
+          lane.you.textContent = '0';
+        }
+        enable(lane, i === index);
+      });
+
+      syncActive();
+    },
+
+    /** Freeze the active lane — committed, waiting on the other side. */
+    lockActive() {
+      accepting = false;
+      const lane = lanes[active];
+      if (!lane) return;
+      lane.element.classList.add('is-committed');
+      enable(lane, false);
     },
 
     get isLocked() {
-      return locked;
+      return !accepting;
     },
 
-    /** Show one lane's result. Called left to right by the reveal sequence. */
-    revealLane(index, record) {
+    /** Show one lane's result, and leave it showing for the rest of the round. */
+    revealLane({ lane: index, player, ai, winner }) {
       const lane = lanes[index];
-      const winner = record.laneWinners[index];
-      lane.ai.textContent = String(record.aiAlloc[index]);
+      if (!lane) return;
+      lane.you.textContent = String(player);
+      lane.ai.textContent = String(ai);
+      lane.element.classList.remove('is-active', 'is-waiting', 'is-committed');
       lane.element.classList.add('is-revealed');
       lane.element.classList.add(
         winner === 'player' ? 'won' : winner === 'ai' ? 'lost' : 'tied',
       );
       lane.badge.textContent =
         winner === 'player' ? 'Taken' : winner === 'ai' ? 'Lost' : 'Tied';
+      enable(lane, false);
+    },
+
+    /** Both sides' budgets, shown once a lane has resolved. */
+    setBudgets(playerRemaining, opponentRemaining) {
+      remaining = playerRemaining;
+      if (opponentRemainingValue) opponentRemainingValue.textContent = String(opponentRemaining);
+      syncTotals();
+    },
+
+    clear() {
+      setValue(0);
     },
 
     /** Online play names the other side. Set as text — names are user input. */
@@ -183,8 +259,8 @@ export function createBoard({ root, reserveValue, committedValue, onChange, onLo
       }
     },
 
-    focusFirst() {
-      lanes[0].slider.focus();
+    focusActive() {
+      lanes[active]?.slider.focus();
     },
   };
 }

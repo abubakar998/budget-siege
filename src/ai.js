@@ -1,63 +1,70 @@
 /**
  * The opponent.
  *
- * FAIRNESS CONSTRAINT: `chooseAllocation` takes the player's *previous*
- * allocations and nothing else. It is called at the start of a round, before
- * the player has touched a control, and the result is held until reveal. There
- * is no code path by which the current-round player allocation can reach it —
- * see match.js, where `lockIn` never consults the opponent for an allocation.
+ * FAIRNESS CONSTRAINT: `chooseLane` is given the player's commitments to lanes
+ * *already resolved* and nothing else about the current lane. The player's
+ * commitment to the lane being contested is not a field of the argument object
+ * — it is absent, not present-and-ignored — and `Match` calls this when the lane
+ * opens, before the player can enter anything. There is no code path by which
+ * the current-lane commitment reaches this decision. See match.js, where the
+ * commitment is requested at lane open and held until the player commits.
  *
- * There is deliberately no best-response logic here. Blotto has no best
- * response, and a deterministic opponent gets solved in a handful of rounds.
+ * There is deliberately no best-response logic. Blotto has no best response,
+ * and a deterministic opponent gets solved in a handful of rounds — so the
+ * policy below chooses *bands* and jitters within them.
  */
-import { BUDGET, LANE_COUNT, committed, laneMeans } from './rules.js';
-import { SHAPES, MODELLING_SHAPE_NAME } from './shapes.js';
+import { BUDGET, LANE_COUNT, LANES_TO_WIN, committed, laneMeans, resolveLane } from './rules.js';
 import { createRng } from './rng.js';
 
 const JITTER = 4;
-
-export const BASE_WEIGHT = 1;
-const WIN_MULTIPLIER = 1.3;
-const LOSS_MULTIPLIER = 0.8;
-const WEIGHT_FLOOR_RATIO = 0.15;
-
-const MIN_HISTORY_FOR_MODELLING = 3;
-const MODELLING_LANES = 3;
+const PROBE_MAX = 3;
+const MIN_HISTORY_FOR_PREDICTION = 3;
 
 /**
- * Difficulty scales memory depth, not arithmetic. The opponent never gets a
- * larger budget — players spot that immediately and it reads as cheating.
+ * Difficulty scales memory depth and how often the opponent plays the read,
+ * never arithmetic. The opponent gets the same 100 points as the player —
+ * players spot a budget advantage immediately and it reads as cheating.
  */
 export const TIERS = {
   casual: {
     label: 'Casual',
-    adapts: false,
     memory: 0,
-    modellingChance: 0,
+    predictionChance: 0,
     wastesPoints: true,
   },
   standard: {
     label: 'Standard',
-    adapts: true,
     memory: 5,
-    modellingChance: 1 / 5,
+    predictionChance: 1 / 3,
     wastesPoints: false,
   },
   ruthless: {
     label: 'Ruthless',
-    adapts: true,
     memory: Infinity,
-    modellingChance: 1 / 3,
+    predictionChance: 2 / 3,
     wastesPoints: false,
   },
 };
+
+/**
+ * How many lanes each side has taken in the lanes resolved so far this round.
+ * Derived rather than passed, so it cannot disagree with the board.
+ */
+export function lanesTaken(playerRevealed, opponentRevealed, lane) {
+  let player = 0;
+  let ai = 0;
+  for (let i = 0; i < lane; i++) {
+    const winner = resolveLane(playerRevealed[i] ?? 0, opponentRevealed[i] ?? 0);
+    if (winner === 'player') player++;
+    else if (winner === 'ai') ai++;
+  }
+  return { player, ai };
+}
 
 export class Opponent {
   #rng;
   #tier;
   #budget;
-  /** @type {{shapeName: string, outcome: "player"|"ai"|"draw"}[]} */
-  #results = [];
 
   constructor({ difficulty = 'standard', rng = createRng(), budget = BUDGET } = {}) {
     if (!TIERS[difficulty]) throw new Error(`Unknown difficulty: ${difficulty}`);
@@ -68,176 +75,110 @@ export class Opponent {
   }
 
   /**
-   * @param {number[][]} playerHistory allocations from *completed* rounds only
-   * @returns {{allocation: number[], shapeName: string}}
+   * Choose this side's commitment to one lane.
+   *
+   * @param {object} view
+   * @param {number} view.lane              index of the lane being contested
+   * @param {number} view.remaining         this side's budget for this lane and the ones after
+   * @param {(number|null)[]} view.playerRevealed    player commitments, `null` from `lane` onward
+   * @param {(number|null)[]} view.opponentRevealed  this side's own commitments so far
+   * @param {object[]} view.rounds          completed rounds of this match
+   * @returns {number} a legal commitment: an integer in [0, remaining]
    */
-  chooseAllocation(playerHistory = []) {
-    if (this.#shouldModel(playerHistory)) {
-      const allocation = this.#modellingAllocation(playerHistory);
-      // Falls through to the shape pool when the player's habits are too
-      // expensive to undercut within the budget.
-      if (allocation) return { allocation, shapeName: MODELLING_SHAPE_NAME };
+  chooseLane({ lane, remaining, playerRevealed, opponentRevealed, rounds = [] }) {
+    const lanesLeft = LANE_COUNT - lane; // counting this one
+    const taken = lanesTaken(playerRevealed, opponentRevealed, lane);
+    const needed = LANES_TO_WIN - taken.ai;
+
+    // The round is already decided, either way. Points spent on it are burnt.
+    if (needed <= 0 || needed > lanesLeft) return 0;
+
+    const ceiling = affordableCeiling(remaining, lanesLeft);
+    const playerRemaining = this.#budget - committed(playerRevealed);
+
+    let amount;
+    if (needed === lanesLeft) {
+      // Must take every lane left: conceding any of them loses the round.
+      amount = this.#mustWin({ lane, ceiling, remaining, lanesLeft, playerRemaining, playerRevealed, rounds });
+    } else {
+      amount = this.#withSlack({ lane, ceiling, remaining, needed, lanesLeft, playerRemaining, playerRevealed, rounds });
     }
 
-    const weights = this.shapeWeights();
-    const shape = this.#tier.adapts
-      ? this.#rng.pickWeighted(SHAPES, (s) => weights.get(s.name))
-      : this.#rng.pick(SHAPES);
+    if (this.#tier.wastesPoints) amount = this.#waste(amount, ceiling);
 
-    let allocation = this.#instantiate(shape.proportions);
-    if (this.#tier.wastesPoints) allocation = this.#wastePoints(allocation);
-
-    return { allocation, shapeName: shape.name };
+    return clamp(amount, 0, remaining);
   }
 
-  /** Called once per completed round, with the outcome from the AI's side. */
-  recordResult(shapeName, outcome) {
-    this.#results.push({ shapeName, outcome });
+  /* ------------------------------------------------------------ policies */
+
+  /**
+   * Every remaining lane has to be taken, so spread what is left across them
+   * rather than winning this one outright and arriving at the next with nothing.
+   */
+  #mustWin({ lane, ceiling, remaining, lanesLeft, playerRemaining, playerRevealed, rounds }) {
+    const read = this.#prediction({ lane, playerRemaining, playerRevealed, rounds });
+    if (read !== null && read <= ceiling) return read;
+
+    const share = Math.floor(remaining / lanesLeft);
+    return clamp(share + this.#rng.int(-JITTER, JITTER), 0, ceiling);
   }
 
   /**
-   * Current selection weights, derived from results rather than accumulated in
-   * place — that way "last 5 rounds only" is a slice, not a decay schedule.
-   *
-   * @returns {Map<string, number>}
+   * It can afford to lose a lane or more. Sometimes that is the right lane to
+   * lose: giving one away cheaply is how the budget for the others survives.
    */
-  shapeWeights() {
-    const weights = new Map(SHAPES.map((shape) => [shape.name, BASE_WEIGHT]));
-    if (!this.#tier.adapts) return weights;
+  #withSlack({ lane, ceiling, remaining, needed, lanesLeft, playerRemaining, playerRevealed, rounds }) {
+    const spare = lanesLeft - needed;
+    if (this.#rng.next() < spare / lanesLeft) {
+      // Concede, but not always at zero — a small probe still takes the lane
+      // against a player who conceded it too.
+      return Math.min(this.#rng.int(0, PROBE_MAX), ceiling);
+    }
+
+    const read = this.#prediction({ lane, playerRemaining, playerRevealed, rounds });
+    if (read !== null && read <= ceiling) return read;
+
+    const share = Math.floor(remaining / needed);
+    return clamp(share + this.#rng.int(-JITTER, JITTER), 0, ceiling);
+  }
+
+  /**
+   * The read: what the player has spent on this lane in the past, capped by
+   * what they can still afford now, plus one. This is what punishes a settled
+   * habit — and it fires on a minority of lanes by design, because firing on
+   * every lane would make the opponent predictable in a different way.
+   */
+  #prediction({ lane, playerRemaining, playerRevealed, rounds }) {
+    if (this.#rng.next() >= this.#tier.predictionChance) return null;
 
     const window =
-      this.#tier.memory === Infinity
-        ? this.#results
-        : this.#results.slice(-this.#tier.memory);
+      this.#tier.memory === Infinity ? rounds : rounds.slice(-this.#tier.memory);
+    if (window.length < MIN_HISTORY_FOR_PREDICTION) return null;
 
-    for (const { shapeName, outcome } of window) {
-      // The modelling move is not in the pool, so it has no weight to adjust.
-      if (!weights.has(shapeName)) continue;
-      const multiplier =
-        outcome === 'ai' ? WIN_MULTIPLIER : outcome === 'player' ? LOSS_MULTIPLIER : 1;
-      weights.set(shapeName, weights.get(shapeName) * multiplier);
-    }
-
-    // Floor: a shape at zero weight can be ruled out permanently by the player,
-    // which quietly shrinks the pool. Never let a shape drop out entirely.
-    const floor = BASE_WEIGHT * WEIGHT_FLOOR_RATIO;
-    for (const name of weights.keys()) {
-      weights.set(name, Math.max(floor, weights.get(name)));
-    }
-
-    // Normalise: keep the total constant so late-match behaviour does not drift
-    // away from early-match behaviour for no designed reason.
-    const target = BASE_WEIGHT * SHAPES.length;
-    const total = [...weights.values()].reduce((sum, w) => sum + w, 0);
-    const scale = target / total;
-    for (const name of weights.keys()) {
-      weights.set(name, weights.get(name) * scale);
-    }
-
-    return weights;
-  }
-
-  #shouldModel(playerHistory) {
-    return (
-      this.#tier.modellingChance > 0 &&
-      playerHistory.length >= MIN_HISTORY_FOR_MODELLING &&
-      this.#rng.next() < this.#tier.modellingChance
-    );
+    const means = laneMeans(window.map((round) => round.playerAlloc));
+    const expected = Math.min(Math.round(means[lane]), playerRemaining);
+    return Math.max(0, expected) + 1;
   }
 
   /**
-   * The modelling move: commit just above the player's mean in three lanes,
-   * dump the remainder into a fourth. This is what punishes a settled habit.
-   * It fires on a minority of rounds by design — every round would make the
-   * opponent predictable in a different way.
+   * Casual only: hold back, or dump far more on a lane than taking it needed.
+   * Both are real mistakes a weak player makes, and both are legible on the
+   * board, which is where the player learns to read an opponent at all.
    */
-  #modellingAllocation(playerHistory) {
-    const means = laneMeans(playerHistory);
-    const targets = means.map((mean) => Math.floor(mean) + 1);
-    const allLanes = [0, 1, 2, 3, 4];
-
-    const costOf = (lanes) => lanes.reduce((sum, lane) => sum + targets[lane], 0);
-
-    let lanes = this.#rng.shuffle(allLanes).slice(0, MODELLING_LANES);
-    if (costOf(lanes) > this.#budget) {
-      // Too expensive at random: undercut the three lanes the player starves.
-      lanes = allLanes
-        .slice()
-        .sort((a, b) => means[a] - means[b])
-        .slice(0, MODELLING_LANES);
+  #waste(amount, ceiling) {
+    if (this.#rng.next() < 0.3) {
+      return Math.min(amount + this.#rng.int(15, 30), ceiling);
     }
-
-    const cost = costOf(lanes);
-    if (cost > this.#budget) return null;
-
-    const allocation = new Array(LANE_COUNT).fill(0);
-    for (const lane of lanes) allocation[lane] = targets[lane];
-
-    const remaining = allLanes.filter((lane) => !lanes.includes(lane));
-    allocation[this.#rng.pick(remaining)] = this.#budget - cost;
-
-    return allocation;
-  }
-
-  /** Scale → jitter → rebalance → permute → clamp. */
-  #instantiate(proportions) {
-    const scaled = proportions.map((p) => Math.round(p * this.#budget));
-    const jittered = scaled.map((lane) =>
-      Math.max(0, lane + this.#rng.int(-JITTER, JITTER)),
-    );
-    const trimmed = trimToBudget(jittered, this.#budget);
-
-    // Permute which physical lanes the shape maps to. Without this, a shape
-    // would always be recognisable by position and the pool would read as
-    // eight fixed allocations.
-    const order = this.#rng.shuffle([0, 1, 2, 3, 4]);
-    return order.map((source) => Math.max(0, Math.trunc(trimmed[source])));
-  }
-
-  /**
-   * Casual only: hold points back and overcommit one lane well past what any
-   * lane needs. Both are real mistakes a weak player makes, and both are
-   * visible in the history table, which is where the player learns to read
-   * the opponent at all.
-   */
-  #wastePoints(allocation) {
-    const reserve = this.#rng.int(5, 15);
-    const out = trimToBudget(allocation, this.#budget - reserve);
-
-    const target = this.#rng.int(0, LANE_COUNT - 1);
-    let wanted = this.#rng.int(20, 30);
-    while (wanted > 0) {
-      const donor = largestIndex(out, (lane) => lane !== target && out[lane] > 0);
-      if (donor === -1) break;
-      out[donor] -= 1;
-      out[target] += 1;
-      wanted -= 1;
-    }
-    return out;
+    return Math.max(0, amount - this.#rng.int(1, 5));
   }
 }
 
 /**
- * Bring an allocation down to at most `budget` by trimming the largest lanes
- * first. Overspending is a bug; leaving a little in reserve is texture.
+ * Never spend so much on this lane that a later one cannot be contested at all.
+ * Leaving a point per remaining lane is not a strategy, it is a floor.
  */
-export function trimToBudget(allocation, budget) {
-  const out = allocation.map((lane) => Math.max(0, Math.trunc(lane)));
-  let excess = committed(out) - budget;
-  while (excess > 0) {
-    const index = largestIndex(out, (lane) => out[lane] > 0);
-    if (index === -1) break;
-    out[index] -= 1;
-    excess -= 1;
-  }
-  return out;
+function affordableCeiling(remaining, lanesLeft) {
+  return Math.max(0, remaining - Math.max(0, lanesLeft - 1));
 }
 
-function largestIndex(values, eligible) {
-  let best = -1;
-  for (let i = 0; i < values.length; i++) {
-    if (!eligible(i)) continue;
-    if (best === -1 || values[i] > values[best]) best = i;
-  }
-  return best;
-}
+const clamp = (value, low, high) => Math.max(low, Math.min(high, Math.trunc(value)));
