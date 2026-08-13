@@ -12,6 +12,10 @@ the board and never goes away.
 
 Play solo against the computer, or **online** against another person in a room.
 
+**[doc/game.md](doc/game.md)** is the player-facing guide: full rules, a worked
+round, how to read the opponent, what each difficulty tier actually changes.
+This README covers running it and how the code is arranged.
+
 ## Run it
 
 ```
