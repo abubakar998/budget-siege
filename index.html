@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Budget Siege</title>
+    <link rel="stylesheet" href="src/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <h1>Budget Siege</h1>
+          <p class="tagline">Five lanes. One hundred points. Committed blind.</p>
+        </div>
+
+        <div class="scoreboard" aria-label="Match score">
+          <div class="score score--player">
+            <span class="score-label">You</span>
+            <span class="score-value" id="score-player">0</span>
+          </div>
+          <div class="score score--draw">
+            <span class="score-label">Draws</span>
+            <span class="score-value" id="score-draws">0</span>
+          </div>
+          <div class="score score--ai">
+            <span class="score-label">Opponent</span>
+            <span class="score-value" id="score-ai">0</span>
+          </div>
+        </div>
+
+        <div class="difficulty">
+          <label for="difficulty">Difficulty</label>
+          <select id="difficulty">
+            <option value="casual">Casual</option>
+            <option value="standard" selected>Standard</option>
+            <option value="ruthless">Ruthless</option>
+          </select>
+          <p class="difficulty-note">Changing this starts a new match.</p>
+        </div>
+      </header>
+
+      <main>
+        <section class="panel board-panel">
+          <div class="board-head">
+            <div class="round-marker">
+              <span class="round-label">Round</span>
+              <span class="round-number" id="round-number">1</span>
+              <span class="phase-label" id="phase-label">Allocate</span>
+            </div>
+
+            <div class="reserve" id="reserve">
+              <span class="reserve-label">Reserve</span>
+              <span class="reserve-value" id="reserve-value" aria-live="polite">100</span>
+              <span class="reserve-sub">
+                <span id="committed-value">0</span> of 100 committed
+              </span>
+            </div>
+          </div>
+
+          <ol class="lanes" id="lanes"></ol>
+
+          <div class="tally" id="tally" hidden>
+            <span class="tally-side tally-side--player">
+              <span class="tally-label">You</span>
+              <span class="tally-value" id="tally-player">0</span>
+            </span>
+            <span class="tally-sep">lanes taken</span>
+            <span class="tally-side tally-side--ai">
+              <span class="tally-value" id="tally-ai">0</span>
+              <span class="tally-label">Opponent</span>
+            </span>
+          </div>
+
+          <p class="verdict" id="verdict" role="status" aria-live="polite"></p>
+
+          <div class="actions">
+            <button type="button" id="clear" class="btn">Clear</button>
+            <button type="button" id="lock" class="btn btn--primary">Lock in</button>
+            <button type="button" id="skip" class="btn" hidden>Skip reveal</button>
+            <button type="button" id="next" class="btn btn--primary" hidden>Next round</button>
+          </div>
+
+          <p class="hint">
+            Tab between lanes, arrows to nudge by 1, Page&nbsp;Up/Down by 10, or type an
+            exact number. <kbd>Enter</kbd> locks in. Unspent points are legal.
+          </p>
+        </section>
+
+        <section class="panel history-panel">
+          <h2>Match history</h2>
+          <p class="panel-sub">
+            Both sides, lane by lane. Read the columns — the opponent has tendencies.
+          </p>
+          <div class="history-scroll" id="history-scroll">
+            <p class="empty" id="history-empty">No rounds played yet.</p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="overlay" id="summary-overlay" hidden></div>
+
+    <noscript>
+      <p class="boot-error">Budget Siege needs JavaScript enabled.</p>
+    </noscript>
+    <p class="boot-error" id="boot-error" hidden>
+      This page was opened directly from disk, so the browser blocked its modules.
+      Run <code>npm start</code> in the project folder and open the address it prints.
+    </p>
+
+    <script>
+      // ES modules do not load over file://. Surface that instead of a blank page.
+      window.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => {
+          if (!document.body.dataset.booted) {
+            document.getElementById('boot-error').hidden = false;
+          }
+        }, 400);
+      });
+    </script>
+    <script type="module" src="src/main.js"></script>
+  </body>
+</html>

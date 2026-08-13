@@ -1,0 +1,11 @@
+{
+  "name": "budget-siege",
+  "version": "1.0.0",
+  "description": "A single-player Colonel Blotto game: divide 100 points across 5 lanes, blind, first to 5 round wins.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test \"test/*.test.js\""
+  }
+}
