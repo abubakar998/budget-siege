@@ -7,7 +7,7 @@
  * play does not surface — which lane a side always overcommits, which it always
  * starves. It is never hidden behind a menu, and it shows the full match.
  */
-import { LANE_COUNT, remainingBudget } from '../rules.js';
+import { LANE_COUNT } from '../rules.js';
 
 const outcomeText = (outcome, opponentLabel) =>
   outcome === 'player' ? 'You won' : outcome === 'ai' ? `${opponentLabel} won` : 'Draw';
@@ -31,7 +31,7 @@ export function renderHistory(container, rounds, { opponentLabel = 'Opponent' } 
   const headRow = document.createElement('tr');
   headRow.append(th('Round'), th('Side'));
   for (let lane = 0; lane < LANE_COUNT; lane++) headRow.append(th(`L${lane + 1}`, 'num'));
-  headRow.append(th('Unspent', 'num'), th('Lanes', 'num'), th('Result'));
+  headRow.append(th('Lanes', 'num'), th('Result'));
   head.append(headRow);
   table.append(head);
 
@@ -57,10 +57,7 @@ function roundRows(round, opponentLabel) {
   for (let lane = 0; lane < LANE_COUNT; lane++) {
     playerRow.append(laneCell(round.playerAlloc[lane], round.laneWinners[lane], 'player'));
   }
-  playerRow.append(
-    td(String(remainingBudget(round.playerAlloc)), 'num muted'),
-    td(String(round.playerLanes), 'num strong'),
-  );
+  playerRow.append(td(String(round.playerLanes), 'num strong'));
 
   const resultCell = document.createElement('td');
   resultCell.rowSpan = 2;
@@ -74,10 +71,7 @@ function roundRows(round, opponentLabel) {
   for (let lane = 0; lane < LANE_COUNT; lane++) {
     aiRow.append(laneCell(round.aiAlloc[lane], round.laneWinners[lane], 'ai'));
   }
-  aiRow.append(
-    td(String(remainingBudget(round.aiAlloc)), 'num muted'),
-    td(String(round.aiLanes), 'num strong'),
-  );
+  aiRow.append(td(String(round.aiLanes), 'num strong'));
 
   return [playerRow, aiRow];
 }

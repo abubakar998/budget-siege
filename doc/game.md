@@ -26,9 +26,11 @@ That produces the shape of the game:
   what you learn is worth more than what it costs.
 - **Lane 3 is usually where the round is won**, because it is the last lane where
   both sides still have choices.
-- **Lanes 4–5 are mostly arithmetic.** By then both remaining budgets are public
-  and neither side gains from holding anything back, so the larger pile takes the
-  lane.
+- **Lane 4 is mostly arithmetic.** By then both remaining budgets are public and
+  the choice is usually forced.
+- **Lane 5 is not a decision at all**, so the game plays it for you. Both sides
+  commit everything and the larger pile takes it. Your last real choice is lane
+  4 — and often it was lane 3.
 
 This is deliberate, and it is discussed honestly in §9. The game is front-loaded
 on purpose.
@@ -48,7 +50,10 @@ on purpose.
 - Take **3 or more lanes** and you win the round.
 - If ties leave both sides short of 3, the round is a **draw** and counts toward
   neither score.
-- Points still unspent when the round ends are **lost**. Nothing carries over.
+- **Lane 5 is played for you.** Both sides commit everything they have left, and
+  it resolves on its own — so the last lane goes to whoever has more remaining.
+- Nothing carries over between rounds, which is why lane 5 costs nothing to
+  spend and why no round can end with points unspent.
 - A match is **first to 5 round wins**. Draws extend it.
 
 ### Terms
@@ -94,6 +99,11 @@ and lane 5 was already over before it opened.
 3. **Resolve.** Both numbers appear, the lane is marked taken, lost or tied, and
    both budgets update. Press any key or click the board to move on.
 4. **The next lane opens.** Or, after the fifth, the round is scored.
+
+Steps 1–3 repeat for lanes 1 through 4. **Lane 5 skips step 2**: both sides
+commit everything they have left and it resolves without being asked, because
+there is no version of holding back that helps. You watch it rather than play
+it.
 
 The opponent's commitment for a lane is fixed **when that lane opens**, before
 you touch a control, and held until you commit. What you type cannot influence
@@ -167,8 +177,9 @@ three you have to **beat** them three times — matching is losing.
 Because both remaining budgets are public, the last lanes can be *calculated*
 rather than guessed:
 
-- **On lane 5**, whoever has more left takes it. Neither side has a reason to
-  hold back, so both commit everything.
+- **On lane 5**, whoever has more left takes it. The game commits both sides'
+  remaining budgets for you, so this is settled the moment lane 4 resolves —
+  which means you should already know the answer while deciding lane 4.
 - **On lane 4**, if you need lanes 4 and 5 both, you must beat them here *and*
   still have more than them afterwards. With 40 against their 25: commit 26 and
   you win lane 4 by one and lane 5 with 14 against 0.
@@ -186,8 +197,8 @@ carries what a single round cannot show: **habits by lane position**.
 - **A lane you always overcommit.** The prediction move (§6) keys on exactly
   this, so a column of similar numbers is a column the opponent will undercut.
 - **A lane you always concede.** Equally exploitable — they take it for 1 point.
-- **The Unspent column.** A weak opponent ends rounds with points still in hand.
-  Those were free lanes you did not take.
+- **A lane with an absurd number on it.** 50-plus where 20 would have won means
+  the other four lanes were underfunded to pay for it.
 - **Your own row.** The match summary shows your average commitment per lane,
   which is where most players discover a habit they did not know they had.
 
@@ -239,13 +250,13 @@ rule you have to follow.
 
 | Tier | Memory | Prediction fires | Wasted points |
 |---|---|---|---|
-| **Casual** | None | Never | Holds back, and sometimes dumps 15–30 more on a lane than taking it needed |
+| **Casual** | None | Never | Sometimes dumps 15–30 more on a lane than taking it needed, starving the rest |
 | **Standard** | Last 5 rounds | 1 lane in 3 | None |
 | **Ruthless** | Whole match | 2 lanes in 3 | None |
 
-Casual's mistakes are visible on the board as they happen — an absurd number on a
-lane it had already won, or a round ending with points in hand. It is the tier to
-learn the budget readout on.
+Casual's mistake is visible on the board as it happens: an absurd number on a
+lane that a fraction of it would have taken, leaving it short everywhere else.
+It is the tier to learn the budget readout on.
 
 Standard's five-round window keeps sliding, so a habit you broke early is
 forgotten later. Ruthless never forgets.
@@ -286,6 +297,8 @@ player. Empty rooms are cleaned up after ten minutes.
 | Ties leave it 2–2 | Draw. Neither side reached 3 |
 | You spend all 100 on lane 1 | You take it, then have 0 for four lanes and lose the round 1–4 unless they also run dry |
 | Both sides are out of budget | The remaining lanes are 0-against-0 ties, and the round is decided by the lanes already played |
+| You reach lane 5 with nothing left | It commits 0 for you. They take it unless they are also empty, in which case it ties |
+| The round is already decided before lane 5 | It is still played and still counts toward the lane score — 4–1 rather than 3–1 — but it cannot change who won |
 | Long run of draws | The match simply continues; draws are counted separately |
 | You try to exceed what you have left | The control clamps. Points are never taken from a lane already played |
 
@@ -293,13 +306,16 @@ player. Empty rooms are cleaned up after ten minutes.
 
 ## 9. Three design notes
 
-**The endgame is knowingly thin.** Full reveal plus one shared budget means the
-last lane is settled before it opens: both sides know both piles, neither gains
-from holding back, and the bigger pile wins. That is arithmetic, not a decision.
-The trade was made on purpose — it is the price of the information that makes
-lanes 1–3 interesting, and those are the lanes the player actually plays. If it
-ever needs changing, the levers are to hide the amount and show only the winner,
-to keep running totals private, or to allow a hidden reserve.
+**The endgame is knowingly thin, so the game stops pretending otherwise.** Full
+reveal plus one shared budget means the last lane is settled before it opens:
+both sides know both piles, neither gains from holding back, and the bigger pile
+wins. Asking the player to drag a slider to its maximum and press Commit would be
+asking them to confirm arithmetic, so lane 5 is played automatically instead. The
+trade was made on purpose — a thin fifth lane is the price of the information
+that makes lanes 1–3 interesting, and those are the lanes the player actually
+plays. If it ever needs changing, the levers are to hide the amount and show only
+the winner, to keep running totals private, or to allow a hidden reserve; any of
+those would give lane 5 a decision back and the automation would come out.
 
 **The history table is a smaller part of the game than it was.** When a whole
 round revealed at once, reading tendencies across rounds *was* the game. Now most

@@ -85,6 +85,7 @@ const PHASE_LABEL = {
   revealingStep: 'Resolving',
   roundResolved: 'Round over',
   matchOver: 'Match over',
+  automatic: 'Automatic',
 };
 
 const opponentLabel = () => match?.opponentName ?? 'Opponent';
@@ -123,33 +124,81 @@ function lobbyError(text) {
 
 /* ------------------------------------------------------------- round cycle */
 
-function enterMatch(newMatch) {
+/**
+ * @param {{steps: object[], committed: number|null}} [restore] rebuilt state
+ *   from a reconnect: lanes of this round already resolved, and this side's
+ *   commitment to the open lane if it made one before the connection dropped.
+ */
+function enterMatch(newMatch, restore = null) {
   match = newMatch;
   setOpponentLabel(match.opponentName);
   showBoard();
-  startRound();
+  startRound(restore);
   syncScores();
   renderHistoryPanel();
 }
 
-function startRound() {
+function startRound(restore = null) {
   board.startRound();
   ui.roundNumber.textContent = String(match.roundNumber);
   ui.verdict.textContent = '';
   ui.verdict.className = 'verdict';
   netStatus(null);
-  openLane();
+
+  // Repaint anything this round already settled before opening the live lane,
+  // so the lane that opens is the one the match is actually on.
+  for (const step of restore?.steps ?? []) board.revealLane(step);
+
+  openLane(restore?.committed ?? null);
 }
 
-/** Hand the controls to the lane the match says is in play. */
-function openLane() {
+/**
+ * Hand the controls to the lane the match says is in play — or, when there is
+ * nothing to hand over, play it.
+ *
+ * @param {number|null} restoredCommitment a commitment already made to this
+ *   lane and being restored, which must be replayed rather than re-decided.
+ */
+function openLane(restoredCommitment = null) {
   board.setBudgets(match.remaining, match.opponentRemaining);
   board.openLane(match.step, match.remaining);
   ui.laneNumber.textContent = String(match.step + 1);
-  ui.phaseLabel.textContent = PHASE_LABEL.committing;
   syncTally();
+
+  if (restoredCommitment !== null) {
+    restoreCommitted(restoredCommitment);
+    return;
+  }
+  if (match.step === LANE_COUNT - 1) {
+    playLastLane();
+    return;
+  }
+
+  ui.phaseLabel.textContent = PHASE_LABEL.committing;
   showActions({ clear: true, commit: true, skip: false, next: false });
   ui.commit.textContent = `Commit to lane ${match.step + 1}`;
+}
+
+/** Put back a commitment the server is already holding for us. */
+function restoreCommitted(amount) {
+  board.set(amount);
+  match.commitLane(amount);
+  board.lockActive();
+  ui.phaseLabel.textContent = PHASE_LABEL.waitingStep;
+  showActions({ clear: false, commit: false, skip: false, next: false });
+  netStatus(`Committed to lane ${match.step + 1}. Waiting for ${opponentLabel()}…`);
+}
+
+/**
+ * The last lane is not a decision. Unspent points are discarded, so committing
+ * everything weakly dominates every alternative — asking for a click here would
+ * be asking the player to confirm arithmetic. Play it for them.
+ */
+function playLastLane() {
+  board.fill();
+  ui.phaseLabel.textContent = PHASE_LABEL.automatic;
+  showActions({ clear: false, commit: false, skip: false, next: false });
+  commitLane();
 }
 
 async function commitLane() {
@@ -372,21 +421,15 @@ function onHello(detail) {
   }
 
   hideSummary(ui.overlay);
-  enterMatch(rebuilt);
-
-  // enterMatch cleared the board, so repaint the lanes this round already
-  // settled, then hand the controls back to the lane that was open.
-  if (detail.steps.length) {
-    for (const step of detail.steps) {
-      board.revealLane({
-        lane: step.lane,
-        player: step.mine,
-        ai: step.theirs,
-        winner: rebuilt.laneResults[step.lane].winner,
-      });
-    }
-    openLane();
-  }
+  enterMatch(rebuilt, {
+    steps: detail.steps.map((step) => ({
+      lane: step.lane,
+      player: step.mine,
+      ai: step.theirs,
+      winner: rebuilt.laneResults[step.lane].winner,
+    })),
+    committed: detail.mine ?? null,
+  });
 
   if (rebuilt.isOver) {
     showActions({ clear: false, commit: false, skip: false, next: false });
@@ -394,15 +437,10 @@ function onHello(detail) {
     return;
   }
 
-  if (detail.mine !== null && detail.mine !== undefined) {
-    // We had already committed to the open lane before the connection dropped.
-    match.commitLane(detail.mine);
-    board.lockActive();
-    ui.phaseLabel.textContent = PHASE_LABEL.waitingStep;
-    showActions({ clear: false, commit: false, skip: false, next: false });
-    netStatus(`Committed to lane ${match.step + 1}. Waiting for ${opponentLabel()}…`);
-  } else if (detail.opponentCommitted) {
-    netStatus(`${session.opponentName} has committed to this lane. You have not.`);
+  if (detail.mine === null || detail.mine === undefined) {
+    if (detail.opponentCommitted) {
+      netStatus(`${session.opponentName} has committed to this lane. You have not.`);
+    }
   }
 }
 

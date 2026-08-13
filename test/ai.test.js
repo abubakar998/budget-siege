@@ -204,15 +204,85 @@ test('lanesTaken counts only lanes already resolved', () => {
 
 /* ----------------------------------------------------------------- tiers */
 
-test('casual wastes points: it does not spend its whole budget', () => {
+test('casual wastes points by dumping them on a lane it had already taken', () => {
+  // Since the last lane always takes everything left, nothing can be left
+  // unspent at the end of a round any more. Casual's mistake is now visible
+  // where it is made: a lane funded far past what winning it required, which
+  // starves the four lanes around it.
   const opponent = new Opponent({ difficulty: 'casual', rng: createRng(21) });
-  let wasteful = 0;
+  let gross = 0;
   const trials = 200;
   for (let i = 0; i < trials; i++) {
     const { ai } = playRound(opponent, flat(18));
-    if (committed(ai) < BUDGET) wasteful++;
+    if (Math.max(...ai.slice(0, 4)) >= 45) gross++;
   }
-  assert.ok(wasteful / trials > 0.8, `casual held everything back only ${wasteful}/${trials} rounds`);
+  assert.ok(gross / trials > 0.25, `casual overcommitted in only ${gross}/${trials} rounds`);
+});
+
+test('the sharper tiers never grossly overcommit a lane', () => {
+  for (const difficulty of ['standard', 'ruthless']) {
+    const opponent = new Opponent({ difficulty, rng: createRng(21) });
+    for (let i = 0; i < 200; i++) {
+      const { ai } = playRound(opponent, flat(18));
+      const peak = Math.max(...ai.slice(0, 4));
+      assert.ok(peak < 45, `${difficulty} put ${peak} on a lane before the last`);
+    }
+  }
+});
+
+/* ----------------------------------------------------------- the last lane */
+
+test('the opponent commits everything it has left on the last lane', () => {
+  const opponent = new Opponent({ difficulty: 'standard', rng: createRng(3) });
+  for (const remaining of [0, 1, 13, 47, 100]) {
+    const amount = opponent.chooseLane({
+      lane: LANE_COUNT - 1,
+      remaining,
+      playerRevealed: [20, 20, 20, 20, null],
+      opponentRevealed: [25, 25, 10, 10, null],
+      rounds: [],
+    });
+    assert.equal(amount, remaining, `held ${remaining - amount} back on the last lane`);
+  }
+});
+
+test('the last lane takes everything even when the round is already decided', () => {
+  const opponent = new Opponent({ difficulty: 'ruthless', rng: createRng(3) });
+
+  // Already lost the round: lanes 1-3 went to the player.
+  assert.equal(
+    opponent.chooseLane({
+      lane: LANE_COUNT - 1,
+      remaining: 40,
+      playerRevealed: [30, 30, 30, 5, null],
+      opponentRevealed: [10, 10, 10, 30, null],
+      rounds: [],
+    }),
+    40,
+    'points held back on the last lane are burnt either way',
+  );
+
+  // Already won it.
+  assert.equal(
+    opponent.chooseLane({
+      lane: LANE_COUNT - 1,
+      remaining: 40,
+      playerRevealed: [10, 10, 10, 30, null],
+      opponentRevealed: [30, 30, 30, 5, null],
+      rounds: [],
+    }),
+    40,
+  );
+});
+
+test('every round now spends the whole budget', () => {
+  for (const difficulty of Object.keys(TIERS)) {
+    const opponent = new Opponent({ difficulty, rng: createRng(31) });
+    for (let i = 0; i < 100; i++) {
+      const { ai } = playRound(opponent, flat(18));
+      assert.equal(committed(ai), BUDGET, `${difficulty} ended a round holding points`);
+    }
+  }
 });
 
 test('casual never plays the read', () => {

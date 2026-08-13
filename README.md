@@ -45,8 +45,12 @@ point of input against what you have **left**, so a lane can never take points a
 earlier lane already spent.
 
 Committing 0 is legal and often correct — conceding a lane cheaply is how you
-keep the budget to take the three that matter. Points never spent are lost at the
-end of the round; nothing carries over.
+keep the budget to take the three that matter.
+
+**Lane 5 plays itself.** Nothing carries over, so holding anything back on the
+last lane can only lose a lane your budget would have taken. Both sides commit
+everything left and it resolves on its own, which makes the last lane exactly
+"whoever has more remaining takes it". No round ends with points unspent.
 
 `prefers-reduced-motion` resolves each lane with no transition. It cannot skip
 the steps — each one is a decision — so it removes the pause, not the sequence.
@@ -97,7 +101,7 @@ arithmetic. The opponent never gets a larger budget.
 
 | Tier | Memory | Prediction | Waste |
 |---|---|---|---|
-| Casual | None | Never | Holds points back, and dumps 15–30 extra on a lane |
+| Casual | None | Never | Dumps 15–30 more on a lane than taking it needed |
 | Standard | Last 5 rounds | 1 in 3 lanes | None |
 | Ruthless | Whole match | 2 in 3 lanes | None |
 

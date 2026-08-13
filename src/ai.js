@@ -86,6 +86,12 @@ export class Opponent {
    * @returns {number} a legal commitment: an integer in [0, remaining]
    */
   chooseLane({ lane, remaining, playerRevealed, opponentRevealed, rounds = [] }) {
+    // The last lane is free. Nothing carries over, so holding anything back can
+    // only lose a lane the budget would have taken — committing everything
+    // weakly dominates whatever the position is. Both sides do it, which is
+    // what makes "the larger remaining budget takes lane 5" exactly true.
+    if (lane === LANE_COUNT - 1) return remaining;
+
     const lanesLeft = LANE_COUNT - lane; // counting this one
     const taken = lanesTaken(playerRevealed, opponentRevealed, lane);
     const needed = LANES_TO_WIN - taken.ai;

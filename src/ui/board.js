@@ -270,6 +270,16 @@ export function createBoard({
       setValue(0);
     },
 
+    /** Put an exact amount on the open lane, clamped to what is left. */
+    set(amount) {
+      return setValue(amount);
+    },
+
+    /** Put everything left on the open lane. Returns what that came to. */
+    fill() {
+      return setValue(remaining);
+    },
+
     /** Online play names the other side. Set as text — names are user input. */
     setOpponentLabel(text) {
       for (const lane of lanes) {
