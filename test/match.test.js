@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { Match } from '../src/match.js';
+import { Match, networkSource } from '../src/match.js';
 import { WINS_FOR_MATCH, isValidAllocation } from '../src/rules.js';
 import { createRng } from '../src/rng.js';
 
@@ -37,17 +37,81 @@ test('the AI allocation is fixed before the player locks in', () => {
 
 test('the opponent is never consulted from lockIn', () => {
   // Structural, not behavioural: the fairness constraint should be readable in
-  // the source. lockIn compares against an allocation chosen in #beginRound.
+  // the source. lockIn only records the player's own allocation and compares
+  // against one the source produced in #beginRound.
   const source = readFileSync(new URL('../src/match.js', import.meta.url), 'utf8');
-  const lockIn = source.slice(source.indexOf('lockIn('), source.indexOf('completeReveal('));
-  assert.ok(
-    !lockIn.includes('chooseAllocation'),
-    'lockIn must not ask the opponent for an allocation',
+  const lockIn = source.slice(
+    source.indexOf('  lockIn(playerAllocation)'),
+    source.indexOf('  receiveOpponentAllocation('),
   );
+  assert.ok(lockIn.length > 0, 'lockIn not found');
+  for (const forbidden of ['#source', 'beginRound', 'chooseAllocation']) {
+    assert.ok(
+      !lockIn.includes(forbidden),
+      `lockIn must not reference ${forbidden} — it may not ask for an allocation`,
+    );
+  }
+
+  const beginRound = source.slice(source.indexOf('  #beginRound()'));
   assert.ok(
-    source.indexOf('chooseAllocation') > source.indexOf('#beginRound()'),
-    'the AI allocation must be chosen at the start of the round',
+    beginRound.includes('this.#source.beginRound(playerHistory)'),
+    'the opponent allocation must be sourced at the start of the round',
   );
+});
+
+test('an online match cannot be handed the opponent allocation before committing', () => {
+  // The server enforces this too, but the client refuses to hold numbers it
+  // could still allocate against.
+  const match = new Match({ source: networkSource({ code: 'TEST' }) });
+  assert.equal(match.phase, 'allocating');
+  assert.throws(
+    () => match.receiveOpponentAllocation([20, 20, 20, 20, 20]),
+    /phase "allocating"/,
+  );
+});
+
+test('an online round waits for the other side, then resolves', () => {
+  const match = new Match({ source: networkSource({ code: 'TEST', opponentName: 'Sam' }) });
+  assert.equal(match.kind, 'online');
+  assert.equal(match.opponentName, 'Sam');
+
+  assert.equal(match.lockIn([26, 26, 26, 22, 0]), null, 'no record until both are in');
+  assert.equal(match.phase, 'waiting');
+  assert.deepEqual(match.pendingAllocation, [26, 26, 26, 22, 0]);
+
+  const record = match.receiveOpponentAllocation([25, 25, 25, 25, 0]);
+  assert.equal(record.outcome, 'player');
+  assert.equal(record.playerLanes, 3);
+  assert.equal(match.phase, 'revealing');
+  assert.equal(record.aiShapeName, null, 'a human opponent has no shape name');
+
+  match.completeReveal();
+  assert.equal(match.phase, 'resolved');
+  match.nextRound();
+  assert.equal(match.phase, 'allocating');
+  assert.equal(match.roundNumber, 2);
+});
+
+test('online: locking in twice, or receiving twice, throws', () => {
+  const match = new Match({ source: networkSource() });
+  match.lockIn([20, 20, 20, 20, 20]);
+  assert.throws(() => match.lockIn([20, 20, 20, 20, 20]));
+  match.receiveOpponentAllocation([10, 10, 10, 10, 10]);
+  assert.throws(() => match.receiveOpponentAllocation([10, 10, 10, 10, 10]));
+});
+
+test('online: a malformed allocation from the wire is rejected', () => {
+  const match = new Match({ source: networkSource() });
+  match.lockIn([20, 20, 20, 20, 20]);
+  assert.throws(() => match.receiveOpponentAllocation([60, 60, 0, 0, 0]), /Invalid opponent/);
+  assert.throws(() => match.receiveOpponentAllocation([1, 2, 3]), /Invalid opponent/);
+  assert.equal(match.phase, 'waiting', 'the round survives a bad message');
+});
+
+test('solo matches never enter the waiting phase', () => {
+  const match = newMatch();
+  match.lockIn([20, 20, 20, 20, 20]);
+  assert.equal(match.phase, 'revealing');
 });
 
 test('phases advance allocating -> revealing -> resolved', () => {

@@ -24,24 +24,93 @@
             <span class="score-value" id="score-draws">0</span>
           </div>
           <div class="score score--ai">
-            <span class="score-label">Opponent</span>
+            <span class="score-label" id="score-ai-label">Opponent</span>
             <span class="score-value" id="score-ai">0</span>
           </div>
         </div>
 
-        <div class="difficulty">
-          <label for="difficulty">Difficulty</label>
-          <select id="difficulty">
-            <option value="casual">Casual</option>
-            <option value="standard" selected>Standard</option>
-            <option value="ruthless">Ruthless</option>
-          </select>
-          <p class="difficulty-note">Changing this starts a new match.</p>
+        <div class="settings">
+          <div class="mode-switch" role="group" aria-label="Opponent">
+            <button type="button" class="mode is-active" id="mode-solo" aria-pressed="true">
+              Solo
+            </button>
+            <button type="button" class="mode" id="mode-online" aria-pressed="false">
+              Online
+            </button>
+          </div>
+
+          <div class="difficulty" id="difficulty-block">
+            <label for="difficulty">Difficulty</label>
+            <select id="difficulty">
+              <option value="casual">Casual</option>
+              <option value="standard" selected>Standard</option>
+              <option value="ruthless">Ruthless</option>
+            </select>
+            <p class="difficulty-note">Changing this starts a new match.</p>
+          </div>
+
+          <div class="room-tag" id="room-tag" hidden>
+            <span class="room-tag-label">Room</span>
+            <span class="room-tag-code" id="room-tag-code">----</span>
+            <button type="button" class="link-btn" id="leave-room">Leave</button>
+          </div>
         </div>
       </header>
 
       <main>
-        <section class="panel board-panel">
+        <section class="panel lobby-panel" id="lobby" hidden>
+          <h2>Play someone else</h2>
+          <p class="panel-sub">
+            One of you opens a room and reads out the code. Same rules, same budget —
+            except the other side is guessing too.
+          </p>
+
+          <div class="lobby-grid">
+            <form class="lobby-card" id="create-form">
+              <h3>Open a room</h3>
+              <label class="field">
+                <span>Your name</span>
+                <input type="text" id="create-name" maxlength="12" placeholder="Player 1" />
+              </label>
+              <button type="submit" class="btn btn--primary">Open room</button>
+            </form>
+
+            <form class="lobby-card" id="join-form">
+              <h3>Join a room</h3>
+              <label class="field">
+                <span>Your name</span>
+                <input type="text" id="join-name" maxlength="12" placeholder="Player 2" />
+              </label>
+              <label class="field">
+                <span>Room code</span>
+                <input
+                  type="text"
+                  id="join-code"
+                  maxlength="4"
+                  autocapitalize="characters"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="code-input"
+                  placeholder="ABCD"
+                />
+              </label>
+              <button type="submit" class="btn">Join</button>
+            </form>
+          </div>
+
+          <p class="lobby-error" id="lobby-error" role="alert" hidden></p>
+
+          <div class="room-card" id="room-card" hidden>
+            <p class="room-card-label">Room code</p>
+            <p class="room-code" id="room-code">----</p>
+            <p class="room-card-hint" id="room-hint">
+              Waiting for someone to join. Send them the code — they pick “Online”, then “Join”.
+            </p>
+            <button type="button" class="btn" id="copy-code">Copy code</button>
+          </div>
+        </section>
+
+        <section class="panel board-panel" id="board-panel">
           <div class="board-head">
             <div class="round-marker">
               <span class="round-label">Round</span>
@@ -73,6 +142,7 @@
           </div>
 
           <p class="verdict" id="verdict" role="status" aria-live="polite"></p>
+          <p class="net-status" id="net-status" role="status" aria-live="polite" hidden></p>
 
           <div class="actions">
             <button type="button" id="clear" class="btn">Clear</button>
@@ -87,7 +157,7 @@
           </p>
         </section>
 
-        <section class="panel history-panel">
+        <section class="panel history-panel" id="history-panel">
           <h2>Match history</h2>
           <p class="panel-sub">
             Both sides, lane by lane. Read the columns — the opponent has tendencies.

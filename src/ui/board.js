@@ -176,6 +176,13 @@ export function createBoard({ root, reserveValue, committedValue, onChange, onLo
         winner === 'player' ? 'Taken' : winner === 'ai' ? 'Lost' : 'Tied';
     },
 
+    /** Online play names the other side. Set as text — names are user input. */
+    setOpponentLabel(text) {
+      for (const lane of lanes) {
+        lane.element.querySelector('.side--ai .side-label').textContent = text;
+      }
+    },
+
     focusFirst() {
       lanes[0].slider.focus();
     },

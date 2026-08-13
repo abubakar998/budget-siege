@@ -10,16 +10,19 @@ There is no optimal allocation — every fixed one loses badly to some counter.
 The game is about reading tendencies, which is why the history table sits beside
 the board and never goes away.
 
+Play solo against the computer, or **online** against another person in a room.
+
 ## Run it
 
 ```
 npm start          # serves on http://localhost:5173
-npm test           # 46 unit tests: resolution, shape pool, adaptation, match flow
+npm test           # 63 tests: resolution, shape pool, adaptation, match flow, rooms
 ```
 
 A server is needed because the game is built from ES modules and browsers refuse
 to load those over `file://`. Opening `index.html` directly says so rather than
-showing a blank page.
+showing a blank page. `npm start` also prints your LAN addresses — that is what
+the other player opens for online play.
 
 `http://localhost:5173/?debug=1` logs the shape the opponent played each round to
 the console. That is the only place shape names appear — they never reach the DOM.
@@ -45,14 +48,16 @@ points a different lane already holds.
 
 ```
 index.html            markup shell; lane cards are built by board.js
-serve.mjs             zero-dependency static server
+serve.mjs             zero-dependency server: static files + /api
+server/rooms.mjs      two-player rooms (SSE down, POST up)
 src/
   rules.js            resolution, validity, lane means — pure, no UI, no randomness
   shapes.js           the eight-shape pool, as proportions
   ai.js               shape instantiation, adaptive weighting, the modelling move
-  match.js            match state machine and round records
+  match.js            match state machine, round records, opponent sources
   rng.js              seedable PRNG (seeded in tests, Math.random in play)
-  main.js             wiring
+  main.js             wiring for both modes
+  net/session.js      client end of a room
   ui/board.js         lane controls and reveal display (one component, built once)
   ui/reveal.js        staggered lane sequencing
   ui/history.js       the history table
@@ -94,16 +99,65 @@ than it appears to.
 
 ### The fairness constraint
 
-The opponent's allocation is chosen in `Match#beginRound`, before the player has
-touched a control, and held until reveal. `Match#lockIn` only compares — it never
-asks the opponent for anything. `Opponent#chooseAllocation` takes previous-round
-player allocations and nothing else, so there is no path by which the current
-round's allocation could reach it. A test asserts both the behaviour and the
-structure.
+`Match` gets the other side's allocation from an *opponent source*. The solo
+source chooses it in `Match#beginRound`, before the player has touched a control,
+and the match holds it until reveal; the network source returns nothing there and
+the allocation arrives later, once the server has both. Either way `Match#lockIn`
+only records and compares — it never asks anyone for an allocation, and
+`Opponent#chooseAllocation` takes previous-round player allocations and nothing
+else. A test asserts both the behaviour and the structure.
+
+## Online play
+
+Pick **Online**. One player opens a room and reads out the four-character code;
+the other joins with it. Everything else — lanes, reveal, history, first to 5 —
+is the same code as solo play.
+
+Both sides allocate at once. When you commit, you are told the opponent has not;
+when they commit first, you are told *that* they have, never what to. The round
+reveals the instant the second allocation lands.
+
+### Trust model
+
+The server is a trusted relay and **holds both allocations until both arrive**.
+Until then the waiting player's browser has been sent nothing but a flag, so
+there is nothing to read out of devtools and nothing to allocate against. The
+client enforces its side too: `Match#receiveOpponentAllocation` throws unless
+this side has already committed.
+
+The server does not resolve rounds. `resolveRound` is pure, so both clients
+computing it from the same pair of allocations cannot disagree — each simply
+sees the round from its own seat.
+
+This defends against a *cheating player*, which is the threat that matters when
+two people play a game. It does not defend against a malicious server operator;
+if you want that, §9's commit–reveal (exchange hashes of `allocation + nonce`
+first, allocations second) is the exchange to build, and it would slot in behind
+the same `allocate` call.
+
+### What happens when things go wrong
+
+| | |
+|---|---|
+| Connection blips | `EventSource` reconnects; the room re-sends its state and the match rebuilds from the round log |
+| Browser refresh | The session is kept in `sessionStorage`, so the same seat rejoins mid-match — including an allocation already committed this round |
+| Opponent disconnects | Both are told; the seat is held, and play resumes if they come back |
+| Opponent leaves | The seat frees and the room waits for someone else |
+| Empty room | Reaped after 10 minutes |
+
+Rounds advance and rematches start only when **both** players ask, so nobody is
+rushed off a result they are still reading.
+
+### Reach
+
+`npm start` binds every interface, so anyone on the same network can play using
+the LAN address it prints. Over the internet it needs to be hosted somewhere
+reachable — it is a plain Node HTTP server with no dependencies and no database,
+so anywhere that runs Node will do. SSE needs proxy buffering off; the responses
+already set `x-accel-buffering: no` for nginx.
 
 ## Not built
 
-The extensions from §9 of the brief — asymmetric lanes, carryover, fog, uneven
-budgets, pass-and-play, networked play — are not implemented. `rules.js` takes
-budget as a parameter and `resolveRound` is pure, which is where the first three
-would go.
+The remaining extensions from §9 — asymmetric lanes, carryover, fog, uneven
+budgets, pass-and-play — are not implemented. `rules.js` takes budget as a
+parameter and `resolveRound` is pure, which is where the first three would go.

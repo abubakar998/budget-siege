@@ -4,11 +4,11 @@
  * The average-per-lane readout is the payoff: it shows the player the habit
  * they did not know they had. The full history comes with it.
  */
-import { TIERS } from '../ai.js';
 import { BUDGET, LANE_COUNT } from '../rules.js';
 import { renderHistory } from './history.js';
 
 export function renderSummary(overlay, match, { onRematch }) {
+  const opponentLabel = match.opponentName;
   const playerWon = match.playerWins > match.aiWins;
   const averages = match.playerAverages();
   const peak = Math.max(...averages, 1);
@@ -38,7 +38,7 @@ export function renderSummary(overlay, match, { onRematch }) {
   line.textContent =
     `${match.rounds.length} rounds played` +
     (match.draws ? `, ${match.draws} drawn` : '') +
-    ` · ${TIERS[match.difficulty].label}`;
+    ` · ${match.label}`;
 
   const averagesBlock = document.createElement('div');
   averagesBlock.className = 'averages';
@@ -72,7 +72,7 @@ export function renderSummary(overlay, match, { onRematch }) {
   historyTitle.textContent = 'Full match history';
   const historyScroll = document.createElement('div');
   historyScroll.className = 'history-scroll';
-  renderHistory(historyScroll, match.rounds);
+  renderHistory(historyScroll, match.rounds, { opponentLabel });
   historyBlock.append(historyTitle, historyScroll);
 
   const actions = document.createElement('div');
@@ -81,12 +81,24 @@ export function renderSummary(overlay, match, { onRematch }) {
   rematch.type = 'button';
   rematch.className = 'btn btn--primary';
   rematch.textContent = 'Play again';
-  rematch.addEventListener('click', onRematch);
+  rematch.addEventListener('click', () => onRematch(rematch));
   actions.append(rematch);
 
   panel.append(heading, score, line, averagesBlock, historyBlock, actions);
   overlay.append(panel);
   rematch.focus();
+}
+
+/** Online: the other player has to agree to a rematch too. */
+export function setSummaryStatus(overlay, text) {
+  let status = overlay.querySelector('.summary-status');
+  if (!status) {
+    status = document.createElement('p');
+    status.className = 'summary-status';
+    status.setAttribute('role', 'status');
+    overlay.querySelector('.actions--summary')?.after(status);
+  }
+  status.textContent = text;
 }
 
 export function hideSummary(overlay) {

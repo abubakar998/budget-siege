@@ -1,10 +1,13 @@
 /**
- * Zero-dependency static server. ES modules do not load over file://, so the
- * game needs to be served — `npm start`, then open the printed address.
+ * Zero-dependency server: static files for the game, plus the two-player room
+ * relay under /api. ES modules do not load over file://, so the game needs to
+ * be served — `npm start`, then open the printed address.
  */
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
+import { handleApi, startRoomReaper } from './server/rooms.mjs';
 
 const ROOT = resolve(import.meta.dirname);
 const PORT = Number(process.env.PORT) || 5173;
@@ -18,8 +21,11 @@ const TYPES = {
   '.ico': 'image/x-icon',
 };
 
-const server = createServer(async (request, response) => {
+export const server = createServer(async (request, response) => {
   const url = new URL(request.url, `http://${request.headers.host}`);
+
+  if (await handleApi(request, response, url)) return;
+
   const requested = url.pathname === '/' ? '/index.html' : url.pathname;
   const filePath = join(ROOT, normalize(decodeURIComponent(requested)));
 
@@ -40,7 +46,22 @@ const server = createServer(async (request, response) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`Budget Siege → http://localhost:${PORT}`);
-  console.log(`Shape logging → http://localhost:${PORT}/?debug=1`);
-});
+// Only listen when run directly, so tests can import the server and pick a port.
+if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+  startRoomReaper();
+  server.listen(PORT, () => {
+    console.log(`Budget Siege → http://localhost:${PORT}`);
+    console.log(`Shape logging → http://localhost:${PORT}/?debug=1`);
+    console.log('Online play  → open the same address on both machines');
+    for (const address of localAddresses()) {
+      console.log(`               http://${address}:${PORT} (same network)`);
+    }
+  });
+}
+
+function localAddresses() {
+  return Object.values(networkInterfaces())
+    .flat()
+    .filter((entry) => entry && entry.family === 'IPv4' && !entry.internal)
+    .map((entry) => entry.address);
+}

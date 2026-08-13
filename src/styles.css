@@ -141,10 +141,80 @@ code {
   text-shadow: 0 0 18px currentColor;
 }
 
+.settings {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+}
+
+.mode {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 16px;
+  cursor: pointer;
+}
+
+.mode.is-active {
+  background: var(--panel-raised);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
 .difficulty {
   display: grid;
   gap: 4px;
   justify-items: start;
+}
+
+.difficulty[hidden] {
+  display: none;
+}
+
+.room-tag {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.room-tag[hidden] {
+  display: none;
+}
+
+.room-tag-code {
+  font: 600 15px/1 var(--mono);
+  letter-spacing: 0.16em;
+  color: var(--player);
+}
+
+.link-btn {
+  font: inherit;
+  font-size: 12px;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--faint);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  color: var(--ai);
 }
 
 .difficulty label {
@@ -576,6 +646,129 @@ main {
   text-align: center;
   font-size: 12px;
   color: var(--faint);
+}
+
+/* ----------------------------------------------------------- online lobby */
+
+.net-status {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.net-status[hidden] {
+  display: none;
+}
+
+.lobby-panel[hidden],
+.board-panel[hidden],
+.history-panel[hidden] {
+  display: none;
+}
+
+.lobby-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+.lobby-card {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+}
+
+.lobby-card h3 {
+  font-size: 14px;
+}
+
+.field {
+  display: grid;
+  gap: 5px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+
+.field input {
+  font: inherit;
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+
+.code-input {
+  font-family: var(--mono) !important;
+  font-size: 20px !important;
+  letter-spacing: 0.3em !important;
+  text-align: center;
+}
+
+.lobby-error {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ai);
+  border-radius: 8px;
+  background: var(--ai-dim);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.lobby-error[hidden] {
+  display: none;
+}
+
+.room-card {
+  margin-top: 18px;
+  padding: 22px;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-raised), var(--panel));
+}
+
+.room-card[hidden] {
+  display: none;
+}
+
+.room-card-label {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+}
+
+.room-code {
+  margin: 6px 0 10px;
+  font: 650 52px/1 var(--mono);
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
+  color: var(--player);
+}
+
+.room-card-hint {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.summary-status {
+  margin: 12px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 /* ---------------------------------------------------------------- history */

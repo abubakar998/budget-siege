@@ -10,14 +10,11 @@
  */
 import { LANE_COUNT, reserveOf } from '../rules.js';
 
-const OUTCOME_TEXT = {
-  player: 'You won',
-  ai: 'Opponent won',
-  draw: 'Draw',
-};
+const outcomeText = (outcome, opponentLabel) =>
+  outcome === 'player' ? 'You won' : outcome === 'ai' ? `${opponentLabel} won` : 'Draw';
 
 /** Newest round first, so the round just played is always in view. */
-export function renderHistory(container, rounds) {
+export function renderHistory(container, rounds, { opponentLabel = 'Opponent' } = {}) {
   container.replaceChildren();
 
   if (rounds.length === 0) {
@@ -41,13 +38,13 @@ export function renderHistory(container, rounds) {
 
   const body = document.createElement('tbody');
   for (const round of [...rounds].reverse()) {
-    body.append(...roundRows(round));
+    body.append(...roundRows(round, opponentLabel));
   }
   table.append(body);
   container.append(table);
 }
 
-function roundRows(round) {
+function roundRows(round, opponentLabel) {
   const playerRow = document.createElement('tr');
   playerRow.className = `round-row round-row--player outcome-${round.outcome}`;
 
@@ -69,12 +66,12 @@ function roundRows(round) {
   const resultCell = document.createElement('td');
   resultCell.rowSpan = 2;
   resultCell.className = `result result--${round.outcome}`;
-  resultCell.textContent = OUTCOME_TEXT[round.outcome];
+  resultCell.textContent = outcomeText(round.outcome, opponentLabel);
   playerRow.append(resultCell);
 
   const aiRow = document.createElement('tr');
   aiRow.className = `round-row round-row--ai outcome-${round.outcome}`;
-  aiRow.append(td('Opponent', 'side side--ai'));
+  aiRow.append(td(opponentLabel, 'side side--ai'));
   for (let lane = 0; lane < LANE_COUNT; lane++) {
     aiRow.append(laneCell(round.aiAlloc[lane], round.laneWinners[lane], 'ai'));
   }
