@@ -201,7 +201,7 @@ function beginReveal(resolved) {
   const controller = playReveal({
     onShow: () => {
       board.revealLane(resolved);
-      board.setBudgets(resolved.playerRemaining, resolved.aiRemaining);
+      board.setBudgets(resolved.playerRemaining, resolved.aiRemaining, resolved.player);
       syncTally();
     },
     onDone: () => {

@@ -57,10 +57,19 @@ export function createBoard({
     syncTotals();
   }
 
+  /**
+   * While a lane is open, `remaining` is what the player had *before* it and
+   * `value` is what they are putting on it, so the readout is the difference.
+   * Once the lane resolves that is no longer true — see `paintBudget`.
+   */
   function syncTotals() {
-    if (remainingValue) remainingValue.textContent = String(remaining - value);
-    if (committedValue) committedValue.textContent = String(value);
-    remainingValue?.parentElement?.classList.toggle('is-spent', remaining - value === 0);
+    paintBudget(remaining - value, value);
+  }
+
+  function paintBudget(left, spent) {
+    if (remainingValue) remainingValue.textContent = String(left);
+    if (committedValue) committedValue.textContent = String(spent);
+    remainingValue?.parentElement?.classList.toggle('is-spent', left === 0);
   }
 
   function enable(lane, on) {
@@ -242,10 +251,19 @@ export function createBoard({
     },
 
     /** Both sides' budgets, shown once a lane has resolved. */
-    setBudgets(playerRemaining, opponentRemaining) {
+    /**
+     * Both sides' budgets once a lane has settled. These are already net of the
+     * lane just played, so they are painted as they are — running them through
+     * the open-lane arithmetic would subtract that commitment a second time and
+     * drive the readout negative on the last lane.
+     *
+     * @param {number} spent what the lane that just resolved cost this player
+     */
+    setBudgets(playerRemaining, opponentRemaining, spent = 0) {
       remaining = playerRemaining;
+      value = 0;
       if (opponentRemainingValue) opponentRemainingValue.textContent = String(opponentRemaining);
-      syncTotals();
+      paintBudget(playerRemaining, spent);
     },
 
     clear() {
