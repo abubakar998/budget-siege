@@ -1,0 +1,12 @@
+# Dependencies — none today (package.json has no deps), but cheap insurance
+node_modules/
+
+# Claude Code personal state — per-developer permission grants, not shared config.
+# Everything else under .claude/ (commands, skills, settings.json) is committed.
+.claude/settings.local.json
+.claude/*.local.json
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
