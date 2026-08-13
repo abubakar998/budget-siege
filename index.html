@@ -14,6 +14,22 @@
           <p class="tagline">Five lanes. One hundred points. Committed blind.</p>
         </div>
 
+        <div class="difficulty" id="difficulty-block">
+          <label for="difficulty">Difficulty</label>
+          <select id="difficulty">
+            <option value="casual">Casual</option>
+            <option value="standard" selected>Standard</option>
+            <option value="ruthless">Ruthless</option>
+          </select>
+          <p class="difficulty-note">Changing this starts a new match.</p>
+        </div>
+
+        <div class="room-tag" id="room-tag" hidden>
+          <span class="room-tag-label">Room</span>
+          <span class="room-tag-code" id="room-tag-code">----</span>
+          <button type="button" class="link-btn" id="leave-room">Leave</button>
+        </div>
+
         <div class="scoreboard" aria-label="Match score">
           <div class="score score--player">
             <span class="score-label">You</span>
@@ -29,31 +45,13 @@
           </div>
         </div>
 
-        <div class="settings">
-          <div class="mode-switch" role="group" aria-label="Opponent">
-            <button type="button" class="mode is-active" id="mode-solo" aria-pressed="true">
-              Solo
-            </button>
-            <button type="button" class="mode" id="mode-online" aria-pressed="false">
-              Online
-            </button>
-          </div>
-
-          <div class="difficulty" id="difficulty-block">
-            <label for="difficulty">Difficulty</label>
-            <select id="difficulty">
-              <option value="casual">Casual</option>
-              <option value="standard" selected>Standard</option>
-              <option value="ruthless">Ruthless</option>
-            </select>
-            <p class="difficulty-note">Changing this starts a new match.</p>
-          </div>
-
-          <div class="room-tag" id="room-tag" hidden>
-            <span class="room-tag-label">Room</span>
-            <span class="room-tag-code" id="room-tag-code">----</span>
-            <button type="button" class="link-btn" id="leave-room">Leave</button>
-          </div>
+        <div class="mode-switch" role="group" aria-label="Opponent">
+          <button type="button" class="mode is-active" id="mode-solo" aria-pressed="true">
+            Solo
+          </button>
+          <button type="button" class="mode" id="mode-online" aria-pressed="false">
+            Online
+          </button>
         </div>
       </header>
 

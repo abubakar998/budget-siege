@@ -69,14 +69,19 @@ code {
 
 /* ---------------------------------------------------------------- top bar */
 
+/* One row: brand, then difficulty (or the room tag), score, mode switch. */
 .topbar {
-  display: grid;
-  grid-template-columns: 1fr auto auto;
-  gap: 20px;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 14px 22px;
   padding-bottom: 18px;
   border-bottom: 1px solid var(--line-soft);
   margin-bottom: 18px;
+}
+
+.brand {
+  margin-right: auto;
 }
 
 .brand h1 {
@@ -139,12 +144,6 @@ code {
 
 .score-value.is-match-point {
   text-shadow: 0 0 18px currentColor;
-}
-
-.settings {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
 }
 
 .mode-switch {
@@ -667,6 +666,14 @@ main {
   display: none;
 }
 
+/* The history column is hidden in the lobby but its grid track is not, so the
+   panel has to span both or it sits in the left column looking stranded. */
+.lobby-panel {
+  grid-column: 1 / -1;
+  width: min(100%, 860px);
+  margin-inline: auto;
+}
+
 .lobby-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -1050,9 +1057,9 @@ main {
 }
 
 @media (max-width: 780px) {
-  .topbar {
-    grid-template-columns: 1fr;
-    justify-items: start;
+  .brand {
+    flex: 1 0 100%;
+    margin-right: 0;
   }
   .lanes {
     grid-template-columns: repeat(5, minmax(0, 1fr));
